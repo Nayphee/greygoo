@@ -459,6 +459,10 @@ class CPU:
                 if kind == 'io':
                     swap = mem[ea]              # the I/O in place of the RAM for this instruction
                     mem[ea] = self.io[ea]
+                    r = getattr(machine, 'raster', None)
+                    if r and (ea == 0xd012 or ea == 0xd011):    # (a VIC-II's raster line, from the cycles)
+                        line = self.cycles // r[1] % r[0]
+                        mem[ea] = line & 255 if ea == 0xd012 else (mem[ea] & 0x7f) | (line >> 1 & 0x80)
                 elif kind == 'none' or reads:
                     raise SimError('%s $%04x (%s, %s) at $%04x' % ('reads' if reads else 'writes', ea,
                                    'no memory there' if kind == 'none' else 'a ROM', machine.state(self), pc))

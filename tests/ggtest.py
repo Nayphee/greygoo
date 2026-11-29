@@ -16,6 +16,12 @@
   8. the speed levels: ggsfx.py --speed 1, 2 and 3 on a generated program,
      and greygoo.py --speed 2 and 3 streams through ggasm.py's decoders
      (steps 2 and 3 take turns through the levels too)
+  9. ggsfx.py --pic: a made-up Koala picture drawn while a generated
+     program unpacks, at --speed 0 and at 3 with --pic-wait and
+     --pic-clear (ggsfx.py's own check sees it in step with the
+     unpacking, all on the screen at the finish, waiting for the space
+     bar, and the clear screen at the program's start), and --desfx back
+     to the program
 
 Copyright (c) 2026 Nathan Butcher, driven by Claude Opus 5.5. zlib licence: see LICENSE.
 """
@@ -94,6 +100,18 @@ def sys_program(rng, start, end):
     line = bytes([(start + 10) & 255, (start + 10) >> 8, 10, 0, 0x9e]) + str(code).encode() + bytes([0, 0, 0])
     body = line + b'\x60' + code_like(rng, end - start - len(line) - 1)
     return bytes([start & 255, start >> 8]) + body
+
+
+def koala(rng):
+    """a made-up Koala picture: bands and blocks, so that it packs"""
+    bitmap = bytearray()
+    for row in range(25):
+        for col in range(40):
+            v = (0x1b, 0xe4, 0x55, 0xaa, 0x00, 0xff)[(row // 3 + col // 5) % 6]
+            bitmap += bytes((v if (y + row) & 1 else v ^ 0xff) if col % 7 == 3 else v for y in range(8))
+    matrix = bytes(((r // 4 + c // 8) * 17 + 0x21) & 255 for r in range(25) for c in range(40))
+    colour = bytes((r + c // 10) & 15 for r in range(25) for c in range(40))
+    return bytes([0x00, 0x60]) + bytes(bitmap) + matrix + colour + bytes([rng.randrange(1, 16)])
 
 
 def unpack_6502(data, stream, out, speed=0):
@@ -251,6 +269,17 @@ def main():
             c.call(syms['drv'], limit=10 ** 9)
             report('the --speed %d decoder from ggasm.py on a --speed %d stream' % (speed, speed),
                    bytes(c.mem[0x4000:0x4000 + len(data)]) == data)
+        # 9
+        kla = os.path.join(tmp, 'picture.kla')
+        open(kla, 'wb').write(koala(rng))
+        prog = sys_program(rng, 0x0801, 0x5000)
+        for speed in (0, 3):
+            more = ['--pic-wait', '--pic-clear'] if speed else []
+            good, dst, text = sfx(['--pic', kla, '--speed', str(speed)] + more, [('', prog)], tmp)
+            report('ggsfx.py --pic %s--speed %d on a generated program' % ('--pic-wait --pic-clear ' if more else '', speed), good, text)
+        back = os.path.join(tmp, 'picback.prg')
+        subprocess.run([PY, os.path.join(ROOT, 'ggsfx.py'), '--desfx', dst, back], capture_output=True)
+        report('ggsfx.py --desfx on a file with a picture', (open(back, 'rb').read() if os.path.exists(back) else b'') == prog)
     print('all passed' if not failures else '%d failed' % failures)
     sys.exit(1 if failures else 0)
 

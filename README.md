@@ -1,4 +1,4 @@
-# greygoo 1.1
+# greygoo 1.2
 
 A cruncher for Commodore 8-bit programs that trades unpacking time for
 size. By Nathan Butcher, driven by Claude Opus 5.5.
@@ -74,6 +74,10 @@ unpacking takes at the machine's normal clock.
 | `--text TEXT` | text after the `SYS` number, shown by `LIST` |
 | `--enter`, `--exit`, `--effect` | your own assembly (lines separated by `;`): run first, run before the program starts, run on every output page |
 | `--max-offset N`, `--max-length N` | limits on matches |
+| `--pic FILE` | a Koala picture (C64) that fills in on the screen as the program unpacks, as a progress bar (see *A picture while it unpacks*) |
+| `--pic-wait` | with `--pic`: the complete picture stays until the space bar or a fire button is pressed, then the program starts |
+| `--pic-clear` | with `--pic`: the program starts on a clear screen in the picture's colours, not on the screen as it was (`READY.`, `RUN`) |
+| `--pic-border N` | with `--pic`: the border's colour (0-15) while the picture shows; default the picture's background colour |
 | `--delta auto\|on\|off` | delta matches (see How it works). `auto` (default) packs both ways and keeps the smaller file; `off` halves the packing time |
 | `--hold` | end in a loop instead of starting the program, before the memory configuration goes back: for reading the unpacked memory back from real hardware |
 | `--desfx` | unpack a self-extracting file instead (ours or another cruncher's), by running it in the simulator |
@@ -186,6 +190,65 @@ release was run in VICE (see Checks).
   interrupts as they were, the stack as `SYS` left it, BASIC's pointers
   as the program's own LOAD would leave them, then the program starts.
 
+## A picture while it unpacks
+
+    python3 ggsfx.py --pic title.kla game.prg game-gg.prg
+
+On the C64, `--pic` takes a Koala picture (10,003 bytes: multicolour
+bitmap, screen matrix, colours, background) and uses it as the progress
+bar: it fills in on the screen from the top left, a few character cells
+at a time, in step with the bytes unpacked. Half of the picture is there
+when half of the unpacking is done, and its last cell comes in with the
+program's last byte. The border does not flash; it takes the picture's
+background colour (or `--pic-border N`).
+
+    python3 ggsfx.py --pic title.kla --pic-wait game.prg game-gg.prg
+
+With `--pic-wait` the complete picture then stays on the screen until the
+space bar (or the fire button of a joystick in either port) is pressed
+and let go again; then the program starts. Without it the program starts
+at once.
+
+When the program starts, the screen is as it was before the picture:
+`READY.`, `RUN` and all, until the program draws its own. With
+`--pic-clear` it is a clear screen instead, with the border and the
+background left in the picture's colours and the cursor home, so a
+program that takes a moment to show its first screen follows the picture
+with a flat colour. (Not for a program that is itself in the screen
+memory, `$0400-$07e7`: `ggsfx.py` says so.)
+
+The changes to the picture and back are made out of sight, with one or
+two frames of a flat colour between: no frame shows half of each.
+
+- The picture is packed too, and unpacked first by the same unpacker, to
+  the top of memory (`$d400-$ffff`): its colours and screen matrix out of
+  sight, then the bitmap under a screen matrix of the background colour.
+  The display changes to the picture when the bitmap starts (after one or
+  two seconds at `--speed 0`; until then the screen is as it was), and
+  the cells come in from then on, through the rest of the picture's own
+  unpacking and all of the program's.
+- It costs the packed picture (3 to 6 KB for most) and about 440 bytes of
+  code, and the time to unpack 11 KB more: about 10 s at `--speed 0`, 2 to
+  3 s at `--speed 3`. The code for the wait, the clear screen and the way
+  back to text mode is packed with the picture and unpacked above its
+  bitmap, so those options take no room beside the unpacker.
+- The program must end below `$d400`, and leave room below that for the
+  unpacker and its work area: in practice it must end by about `$c900`
+  (`$bf00` at `--speed 2` and `3`). `ggsfx.py` says so if it does not fit.
+- All of the memory is banked in as RAM for the whole unpacking, with the
+  interrupts off.
+- When the program starts, the screen is in text mode again, with the
+  display's registers, the border and the background as they were (with
+  `--pic-clear`: the border and the background the picture's) and the
+  colour RAM in the text's colour. The picture's data is left in the RAM
+  from `$dc00` up.
+
+*Claw Machine Simulator* with its own loading picture: 17,251 bytes
+instead of 13,941 (17,292 with `--pic-wait --pic-clear`), and 51 s
+instead of 41 s. Measured every five seconds,
+the part of the picture on the screen stayed within five hundredths of
+the part of the time gone.
+
 ## Limits
 
 - 13-15 times slower than Exomizer on a stock machine (down to 2.9-3.5
@@ -294,7 +357,17 @@ Everything below passed for this release.
   room), at every `--speed`.
 - **Features:** merged files, `systrim`, `basic`, `bin`, text after the
   `SYS`, custom code, offset limits, and `--desfx` back to the input (on
-  Exomizer's files too).
+  Exomizer's files too), at every `--speed`.
+- **The picture:** at every `--speed` the simulator saw the picture in
+  step with the unpacking at the program's last byte, all of it on the
+  screen at the finish (bitmap, screen matrix, colour RAM and the
+  display's registers), the wait for the space bar and its release with
+  `--pic-wait`, and the display as it was when the program started (with
+  `--pic-clear`: the clear screen, the picture's colours, the cursor
+  home). In VICE, *Claw Machine Simulator* with a picture, `--pic-wait`
+  and `--pic-clear` filled it in, waited, started on a fire button on a
+  clear screen, and was byte for byte the game; each of the four changes
+  of the display was made on raster line 13, out of sight.
 - **The decoder for your own programs:** both input modes and the decoder
   of every `--speed` unpacked in the simulator. The CBM prg Studio syntax was
   assembled byte for byte the same by another assembler.
@@ -325,6 +398,14 @@ Everything below passed for this release.
 | `tests/ggtest.py` | the self-test |
 
 ## Changes
+
+**1.2** (2026-11-27)
+- `--pic`: a Koala picture as the progress bar (C64). It fills in on the
+  screen in step with the unpacking and is complete as the unpacking
+  ends. `--pic-wait` then waits for the space bar; `--pic-clear` starts
+  the program on a clear screen; `--pic-border` sets the border's colour.
+- `--desfx` presses the space bar for a file that waits for it, and lets
+  a routine the unpacker unpacked for itself run.
 
 **1.1** (2026-11-14)
 - `--speed 0` to `3` in `ggsfx.py`, `greygoo.py` and `ggasm.py`: faster

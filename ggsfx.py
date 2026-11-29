@@ -93,14 +93,15 @@ def zp_vars(speed=0, delta=False):
     return (11, 13, 9, 9)[speed] + bool(delta)
 
 
-def variant(src, delta, lean=False):
+def variant(src, delta, lean=False, pic=False):
     """the decoder's source with or without delta matches, and (the table
     decoder) for speed 3 or 2: lines marked {delta} / {nodelta} and
-    {lean} / {full} kept or dropped"""
-    drop = {'{nodelta}' if delta else '{delta}', '{full}' if lean else '{lean}'}
+    {lean} / {full} kept or dropped; lines marked {pic} are for a decoder
+    that runs twice (a picture, then the program)"""
+    drop = {'{nodelta}' if delta else '{delta}', '{full}' if lean else '{lean}'} | (set() if pic else {'{pic}'})
     out = []
     for line in src.split('\n'):
-        tags = [t for t in ('{delta}', '{nodelta}', '{lean}', '{full}') if t in line]
+        tags = [t for t in ('{delta}', '{nodelta}', '{lean}', '{full}', '{pic}') if t in line]
         if any(t in drop for t in tags):
             continue
         for t in tags:
@@ -129,14 +130,14 @@ def assemble_src(src, name='ggtest'):
     return prg, syms
 
 
-def decoder_src(zp, work, stream_at, code_at, ini, end, head='', speed=0, delta=False):
+def decoder_src(zp, work, stream_at, code_at, ini, end, head='', speed=0, delta=False, pic=False):
     """the decoder's source for one layout: equates, an entry that unpacks
     and returns (or the head given), the decoder, its start table"""
     dec = decoder_path(speed)
     return ('ggzp = $%02x\nggilen = %d\nggwork = $%04x\nggstream = $%04x\nggend = $%04x\n*=$%04x\n' % (
                 zp, len(ini), work, stream_at, end, code_at)
             + (head or 'entry   ldy #0\n        jsr ggdec\ngghook\nggdone  rts\n')
-            + variant(open(dec).read(), delta, speed >= 3)
+            + variant(open(dec).read(), delta, speed >= 3, pic)
             + '\nggini   byte %s\n' % ','.join(v if isinstance(v, str) else '$%02x' % v for v in ini))
 
 
@@ -402,6 +403,248 @@ def move_src(k, what, src, dst, n):
     return MOVE_DOWN.format(k=k, what=what, n=n, y=R, chunks=chunks, src=src + off, dst=dst + off)
 
 
+# a picture drawn while the program unpacks (C64): a Koala picture is
+# unpacked first, by the same decoder, to $d400-$ff3f: its screen matrix
+# and colours to a staging place under the I/O, then a screen matrix of
+# the background colour alone at $dc00 (so nothing shows), then the
+# bitmap at $e000, its stream in place above it. When the bitmap starts,
+# the page hook switches the display on; from then on, through the rest
+# of the picture and all of the program, it brings in character cells
+# (matrix and colour RAM) on each output page: as many as keep the 1000
+# in step with the bytes unpacked. So the picture fills in from the top
+# left as the unpacking goes, a progress bar, its last cell with the
+# program's last byte, and the packed data in the cells below never
+# shows. After the picture the decoder is set for the program and runs
+# again; after the program the finish can wait for the space bar.
+PIC = (0xd400, 0x10000)
+PIC_END = 0xff40
+PICTURE = """
+; the picture is unpacked: the decoder set for the program (its start
+; table, stream and end patched from ggpval) and run again
+ggnext  ldx #5                  ; (the display's registers as they were: into
+ggnx0   lda ggsave,x            ; the picture's leave, which is unpacked now)
+        sta ggsv,x
+        dex
+        bpl ggnx0
+        ldx #ggpn-1
+ggnx1   lda ggplo,x
+        sta ggnx2+1
+        lda ggphi,x
+        sta ggnx2+2
+        lda ggpval,x
+ggnx2   sta $ffff
+        dex
+        bpl ggnx1
+        lda #<ggpend            ; the decoder's end: the picture's, then the finish
+        sta ggdone+1
+        lda #>ggpend
+        sta ggdone+2
+        ldy #0
+        jmp ggdec
+; ggpic: the picture's part of the page hook (all RAM here; y and c kept)
+ggpic   php
+        tya
+        pha
+ggpst   lda #0                  ; drawing yet?
+        bne ggpr
+        lda ggout+1             ; not until the bitmap starts
+        cmp #$e0
+        bne ggpx
+        inc ggpst+1
+        inc $01                 ; the I/O in
+        jsr ggvb                ; out of sight, the display off: all of the
+        lda $d011               ; next frames the picture's background colour
+        and #$7f                ; (the display's registers as they are kept
+        sta ggsave              ; for the leave)
+        and #$6f
+        sta $d011
+        lda $d020
+        sta ggsave+4
+        lda #${bg:02x}
+        sta $d020
+        lda $d016
+        sta ggsave+1
+        lda $d018
+        sta ggsave+2
+        lda $dd00
+        sta ggsave+3
+        and #$fc                ; the VIC's bank 3
+        sta $dd00
+        lda $d021
+        sta ggsave+5
+        lda #${bg:02x}                ; the colour RAM: the background colour, as
+        sta $d021               ; the screen matrix at $dc00 is (nothing shows)
+        ldx #0
+ggpf    sta $d800,x
+        sta $d900,x
+        sta $da00,x
+        sta $db00,x
+        inx
+        bne ggpf
+        lda #$78                ; the matrix at $dc00, the bitmap at $e000
+        sta $d018
+        lda #$18                ; multicolour
+        sta $d016
+        jsr ggvb                ; out of sight again, the display on: bitmap
+ggpon   lda #$3b                ; mode, and the picture's border
+        sta $d011
+        lda #${border:02x}
+        sta $d020
+        dec $01
+        bne ggpx                ; (always)
+ggpr    lda #0                  ; a page more: {cells} character cells of the
+        clc                     ; picture (in 256ths)
+        adc #{steplo}
+        sta ggpr+1
+        lda #{stephi}
+        adc #0
+        tay
+        jsr ggcell
+ggpx    pla
+        tay
+        plp
+        rts
+; ggcell: the next y character cells of the picture in (0: 256): a byte of
+; the screen matrix, and one of the colours from the RAM under the colour
+; RAM into it. After the 1000th it does nothing more.
+ggcell
+ggcx    ldx #0
+ggc1    lda $d400,x
+ggc2    sta $dc00,x
+ggc3    lda $d800,x
+        inc $01                 ; (the I/O in)
+ggc4    sta $d800,x
+        dec $01
+        inx
+        bne ggc5
+        inc ggc1+2
+        inc ggc2+2
+        inc ggc3+2
+        inc ggc4+2
+ggc5    cpx #$e8                ; the 1000th?
+        bne ggc6
+        lda ggc1+2
+        cmp #$d7
+        bne ggc6
+        lda #$60                ; (an rts here)
+        sta ggcell
+        rts
+ggc6    dey
+        bne ggc1
+        stx ggcx+1
+        rts
+ggsave  byte 0,0,0,0,0,0        ; $d011, $d016, $d018, $dd00, $d020, $d021
+ggsv = ${sv:04x}
+ggleave = ${leave:04x}
+; ggvb: wait for raster line 13, out of sight on a PAL and an NTSC machine
+; alike: what is written to the display's registers in the lines after it
+; shows whole from the next frame, never part of the way down one
+ggvb    lda $d012
+        cmp #13
+        bne ggvb
+        bit $d011
+        bmi ggvb
+        rts
+; the program is unpacked: what is left of the picture in, and the finish
+ggpend  ldy #0
+        jsr ggcell
+        lda ggcell
+        cmp #$60
+        bne ggpend
+        jmp ggfin
+"""
+# the picture's leave: the code that runs once when all is unpacked (the
+# wait for the space bar, the display back). It is unpacked with the
+# picture, above its bitmap, so it takes no room beside the decoder; the
+# finish calls it with the I/O in.
+PIC_LEAVE = """*=${at:04x}
+ggsv    byte 0,0,0,0,0,0        ; $d011, $d016, $d018, $dd00, $d020, $d021 as they were
+ggleave
+{wait}        jsr gglvb               ; out of sight, the display off: all of the
+        lda $d011               ; next frames the colour the screen will have
+        and #$6f
+        sta $d011
+{blank}        sta $d020
+        lda $0286               ; the colour RAM: the text's colour
+        ldx #0
+ggsf    sta $d800,x
+        sta $d900,x
+        sta $da00,x
+        sta $db00,x
+        inx
+        bne ggsf
+{clear}        lda ggsv+1              ; the display as it was
+        sta $d016
+        lda ggsv+2
+        sta $d018
+        lda ggsv+3
+        sta $dd00
+{bg}        jsr gglvb               ; out of sight again, the display on
+        lda ggsv
+        sta $d011
+{border}        sta $d020
+        rts
+gglvb   lda $d012               ; (wait for raster line 13, as ggvb)
+        cmp #13
+        bne gglvb
+        bit $d011
+        bmi gglvb
+        rts
+"""
+PIC_WAIT = """        lda #$7f                ; the picture is complete: wait for the space
+        sta $dc00               ; bar (or a fire button, either port)
+ggk1    lda $dc01
+        and $dc00
+        and #$10
+        bne ggk1
+ggk2    ldx #3                  ; and for its release: up at three frames
+ggk3    jsr gglvb               ; running (a frame on: line 13, then past it)
+ggk4    lda $d012
+        cmp #13
+        beq ggk4
+        lda $dc01
+        and $dc00
+        and #$10
+        beq ggk2
+        dex
+        bne ggk3
+"""
+PIC_HOME = """        lda #0                  ; and the cursor home
+        sta $d3
+        sta $d6
+        sta $d1
+        sta $f3
+        lda #$04
+        sta $d2
+        lda #$d8
+        sta $f4
+"""
+
+
+def load_picture(path, border=None, wait=False, clear=False):
+    """a Koala picture: 8000 bytes of bitmap, 1000 of screen matrix, 1000 of
+    colours and the background colour, after a load address or without"""
+    d = open(path, 'rb').read()
+    if len(d) == 10003:
+        d = d[2:]
+    if len(d) != 10001:
+        sys.exit('ggsfx: %s is not a Koala picture (10003 bytes: a load address, the bitmap, the screen matrix, '
+                 'the colours, the background colour)' % path)
+    bg = d[10000] & 15
+    return dict(bitmap=d[:8000], matrix=d[8000:9000], colour=bytes(c & 15 for c in d[9000:10000]), bg=bg,
+                border=bg if border is None else border & 15, wait=wait, clear=clear, name=os.path.basename(path))
+
+
+def picture_image(pic):
+    """what the decoder unpacks to $d400-$ff3f: the screen matrix, the
+    colours, a screen matrix of the background colour, the bitmap"""
+    hide = pic['bg'] << 4 | pic['bg']
+    img = (pic['matrix'] + pic['matrix'][-1:] * 24 + pic['colour'] + pic['colour'][-1:] * 24
+           + bytes([hide]) * 1024 + pic['bitmap'])
+    assert len(img) == PIC_END - PIC[0]
+    return img
+
+
 TAIL = """
 ; the decoder's page hook and finish (they run where the stub moved them;
 ; the finish last, nearest the decoder's branch to it)
@@ -446,7 +689,7 @@ ggmover {enter}        ldy #0
 
 def build(pieces, t='c64', start='sys', verbose=True, turbo=True, flash=True, hold=False, passes=None, mem=None,
           sei=False, speed=0, text='', enter='', exit_='', effect='', max_offset=None, max_length=None,
-          basic_end_ptrs=True, delta='auto'):
+          basic_end_ptrs=True, delta='auto', pic=None):
     """the packed file for target t and facts about it. pieces: [(load
     address, bytes)], merged in order. start: 'sys' (the first file's SYS
     line), 'systrim' (the same, the BASIC line left out of the image),
@@ -469,7 +712,8 @@ def build(pieces, t='c64', start='sys', verbose=True, turbo=True, flash=True, ho
     its routines) can meet a wrong first floating-point result, or
     variables created inside it; delta: 'auto' (delta matches when the
     file with them, and the 40 bytes more of decoder, is the smaller),
-    'on' or 'off'"""
+    'on' or 'off'; pic: a picture (load_picture) drawn on the screen row by
+    row as the program unpacks (C64)"""
     if isinstance(t, str):
         t = ggtarget.target(t)
     if mem is None:
@@ -514,6 +758,48 @@ def build(pieces, t='c64', start='sys', verbose=True, turbo=True, flash=True, ho
         sys.exit('ggsfx: the program reaches $%04x, which is not RAM on the %s' % (bad, t.name))
 
     D = [False]         # whether the decoder being built has delta matches (set by the packing below)
+    if pic:
+        if type(t.machine).__name__ != 'C64':
+            sys.exit('ggsfx: a picture works on the C64 only')
+        if end > PIC[0]:
+            sys.exit('ggsfx: with a picture the program must end below $%04x (it ends at $%04x): the picture '
+                     'unpacks to $%04x-$ffff' % (PIC[0], end - 1, PIC[0]))
+        if hold:
+            sys.exit('ggsfx: --hold and a picture do not go together')
+        if pic.get('clear') and overlap((load, end), (t.screen[0], t.screen[0] + 1000)):
+            sys.exit('ggsfx: --pic-clear clears the screen at $%04x-$%04x, and the program is in it ($%04x-$%04x): '
+                     'leave the option out (what the program has there is what shows)' % (
+                         t.screen[0], t.screen[0] + 999, load, end - 1))
+    pic_streams = {}
+
+    def pic_step(lay):
+        """the picture's character cells a page of output, in 256ths: 1000
+        over the bytes unpacked from the bitmap's start to the program's end"""
+        return 1000 * 65536 // (8000 + lay['o'][1] - lay['o'][0])
+
+    def pic_leave():
+        """the picture's leave, assembled: (its bytes, its labels)"""
+        if pic.get('clear'):        # (a clear screen in the picture's colours, not the screen as it was)
+            kw = dict(blank='        lda #$%02x\n' % pic['bg'], clear=fill_src(None) + PIC_HOME, bg='',
+                      border='        lda #$%02x\n' % pic['border'])
+        else:
+            kw = dict(blank='        lda ggsv+5\n', clear='', bg='        lda ggsv+5\n        sta $d021\n',
+                      border='        lda ggsv+4\n')
+        code, syms = gg6502.assemble(PIC_LEAVE.format(at=PIC_END, wait=PIC_WAIT if pic.get('wait') else '', **kw))
+        return code[2:], syms
+
+    def pic_parts():
+        """the picture's stream for the decoder D[0] says: (the bytes to
+        place, their address, the decoder's start table for it, the
+        stream's length, the image's)"""
+        if D[0] not in pic_streams:
+            img = picture_image(pic) + pic_leave()[0]
+            st_ = crunch(img)
+            body_, place_, ini_ = layout(st_, len(img), PIC[0], speed=speed)
+            if place_ + len(body_) > 0x10000:
+                sys.exit('ggsfx: the picture does not pack well enough to unpack in place below $ffff')
+            pic_streams[D[0]] = (body_, place_, ini_, len(st_), len(img))
+        return pic_streams[D[0]]
 
     def crunch(img):
         kw = {} if passes is None else {'passes': passes}
@@ -523,7 +809,7 @@ def build(pieces, t='c64', start='sys', verbose=True, turbo=True, flash=True, ho
 
     turbo_on = turbo and t.turbo is not None
     tb = t.turbo if turbo_on else None
-    flash_on = flash and t.flash is not None
+    flash_on = flash and t.flash is not None and not pic     # (a picture is the progress shown)
 
     def regs(lay):
         """the registers saved by the stub and put back by the decoder:
@@ -614,6 +900,8 @@ def build(pieces, t='c64', start='sys', verbose=True, turbo=True, flash=True, ho
         for name, reg, keep, lab in regs(lay):
             restore += '%-8slda #$%02x                ; (the stub: the %s register as it was)\n        sta $%04x\n' % (
                 lab, {'turbo': 0xff, 'flash': 0x00, 'blank': 0x1b}[name], name, reg)
+        if pic:
+            restore = '        jsr ggleave             ; (the picture: its leave)\n' + restore
         ex = ''.join('        %s\n' % l.strip() for l in exit_.split(';') if l.strip()) if exit_ else ''
         # the zero page back to zeros for BASIC (its floating-point rounding
         # byte and overflow digit are assumed clear): the decoder's variables,
@@ -652,6 +940,16 @@ def build(pieces, t='c64', start='sys', verbose=True, turbo=True, flash=True, ho
         if effect:
             hook += ''.join('        %s\n' % l.strip() for l in effect.split(';') if l.strip())
         greys = ('gggrey  byte %s\n' % ','.join('$%02x' % c for c in t.flash['colours'])) if flash_on else ''
+        if pic:             # (the finish by a jmp, last: after the picture the decoder runs again)
+            return ('\ngghook  jsr ggpic\n' + TAIL.format(
+                ioin=m.io_in, restore=restore, exit=ex, basicptr=basic_ptr_src(), fin=fin, hook=hook,
+                ioout=m.io_out, greys=greys, far='').replace('ggdone\n', 'ggfin\n').replace('gghook\n', '', 1)
+                + (PICTURE.replace('        lda $d020\n        sta ggsave+4\n', '').replace(
+                    '        lda $d021\n        sta ggsave+5\n', '') if pic.get('clear') else PICTURE)
+                .replace('{sv:04x}', '%04x' % PIC_END).replace('{leave:04x}', '%04x' % (PIC_END + 6))
+                .replace('{bg:02x}', '%02x' % pic['bg']).replace('{border:02x}', '%02x' % pic['border'])
+                .replace('{cells}', '%.2f' % (pic_step(lay) / 256)).replace('{steplo}', '%d' % (pic_step(lay) & 255))
+                .replace('{stephi}', '%d' % (pic_step(lay) >> 8)) + 'ggdone  jmp ggnext\n')
         if far:             # (the finish too long for the decoder's branch: reached by a jmp)
             return TAIL.format(ioin=m.io_in, restore=restore, exit=ex, basicptr=basic_ptr_src(), fin=fin, hook=hook,
                                ioout=m.io_out, greys=greys, far='').replace(
@@ -666,6 +964,28 @@ def build(pieces, t='c64', start='sys', verbose=True, turbo=True, flash=True, ho
         tramp = []
         if needs_tramp(lay) and not fold and not hold and tramp_at == zp + 12:
             tramp = tramp_bytes(lay, fold)
+        if pic:
+            # the decoder as the picture needs it, and a table of what differs for the
+            # program: found by assembling it twice with every parameter different
+            body_, place_, ini_, _, plen = pic_parts() if 'P' in lay else (b'', 0xe000, [0] * 9 + ['>ggwork', 0, 0], 0,
+                                                                            PIC_END - PIC[0])
+            head = tail_src(lay, fold, tramp_at)
+
+            def one(stream_at, ini__, end_, table):
+                return decoder_src(zp, lay['W'][0], stream_at, lay['D'][0], ini__ + tramp, end_, head=head,
+                                   speed=speed, delta=D[0], pic=True) + table + (
+                                       '\nggmover = $%04x\n' % t.mover[0] if fold else '')
+            dummy = '\nggpn = 1\nggplo  byte 0\nggphi  byte 0\nggpval byte 0\n'
+            x1 = gg6502.assemble(one(0x2345, [0x10 + i for i in range(9)] + ['>ggwork', 0x1a, 0x1b], 0x1357, dummy))[0]
+            x2 = gg6502.assemble(one(0x6789, [0x80 + i for i in range(9)] + ['>ggwork', 0x8a, 0x8b], 0x2468, dummy))[0]
+            assert len(x1) == len(x2)
+            pos = [i for i in range(2, len(x1)) if x1[i] != x2[i]]
+            prog = gg6502.assemble(one(lay['S'][0], ini, lay['o'][1], dummy))[0]
+            at = [lay['D'][0] + i - 2 for i in pos]
+            table = ('\nggpn = %d\nggplo  byte %s\nggphi  byte %s\nggpval byte %s\n' % (
+                len(pos), ','.join('$%02x' % (a & 255) for a in at), ','.join('$%02x' % (a >> 8) for a in at),
+                ','.join('$%02x' % prog[i] for i in pos)))
+            return one(place_, ini_, PIC[0] + plen, table)
         src = decoder_src(zp, lay['W'][0], lay['S'][0], lay['D'][0], ini + tramp, lay['o'][1],
                           head=tail_src(lay, fold, tramp_at), speed=speed, delta=D[0])
         try:
@@ -783,6 +1103,8 @@ def build(pieces, t='c64', start='sys', verbose=True, turbo=True, flash=True, ho
                                  + ('\nggmover = $%04x\n' % t.mover[0] if fold else ''), 'ggsfx-dec')
         assert len(code) - 2 <= lay['D'][1] - lay['D'][0]
         blocks = [('the stream', lay['S'][0], body), ('the decoder', lay['D'][0], code[2:])]
+        if pic:
+            blocks.append(("the picture's stream", lay['P'][0], pic_parts()[0]))
         mlab = {}
         if fold:
             mv, mlab = assemble_src(mover_src(lay, pieces_), 'ggsfx-mover')
@@ -845,7 +1167,16 @@ def build(pieces, t='c64', start='sys', verbose=True, turbo=True, flash=True, ho
         L = max(total, len(stream)) - 2
         extra = [(load, end)] if fold else []
         reserved = [t.mover] if fold else []
+        if pic:
+            if fold:
+                return None, stream
+            extra, reserved = extra + [PIC], reserved + [PIC]
         lay = plan(t, o, o[0] + excess + 3, L, dmaxes[D[0]], stub_end, extra, work_size(speed, D[0]), reserved)
+        if lay is not None and pic:
+            body_, place_ = pic_parts()[:2]
+            lay['P'] = (place_, place_ + len(body_))
+            if lay['blank'] or overlap(lay['S'], PIC):
+                lay = None
         if lay is None:
             return None, stream
         lay['sei'] = lay['mode'].sei or overlap(o, t.system) or not t.kernal_after(mem) or sei
@@ -859,7 +1190,7 @@ def build(pieces, t='c64', start='sys', verbose=True, turbo=True, flash=True, ho
         if nothing fits"""
         res, stream = attempt((load, end), data, stream=stream0)
         fold, pieces_ = None, None
-        if res is None:
+        if res is None and not pic:
             # fold: free the top or the bottom of the program, its bytes stored
             # in runs inside the rest and put home by the mover at the end
             _, excess, total = GG.trace(stream, n, speed)
@@ -916,11 +1247,13 @@ def build(pieces, t='c64', start='sys', verbose=True, turbo=True, flash=True, ho
             else:
                 D[0] = True
     if res is None:
-        sys.exit('ggsfx: no room for the decoder and its work area, even folding the program into its runs'
+        sys.exit(('ggsfx: no room for the decoder and its work area beside the program and the picture ($%04x-$ffff)' % PIC[0]
+                  if pic else
+                  'ggsfx: no room for the decoder and its work area, even folding the program into its runs')
                  + (' (--speed %d needs %d pages of work area: a lower --speed needs less)' % (
                      speed, work_size(speed, True) >> 8) if speed else ''))
     lay, (out, facts) = res
-    in_size = sum(len(d) + 2 for a, d in pieces)
+    in_size = sum(len(d) + 2 for a, d in pieces) + (10003 if pic else 0)
     if len(out) >= in_size:
         sys.exit('ggsfx: the program is too small to gain from packing')
     if hold:
@@ -936,13 +1269,20 @@ def build(pieces, t='c64', start='sys', verbose=True, turbo=True, flash=True, ho
             ', folded: %s (%d bytes) into %d runs' % (f(fold[2]), fold[2][1] - fold[2][0], len(pieces_)) if fold else ''))
         if D[0]:
             print('  with delta matches (the decoder that has them)')
+        if pic:
+            print('  with the picture %s: unpacked first to $%04x-$%04x (its stream %d bytes at %s), then drawn as '
+                  'the rest unpacks, %.1f character cells a page%s' % (
+                      pic['name'], PIC[0], PIC[0] + pic_parts()[4] - 1, pic_parts()[3], f(lay['P']), pic_step(lay) / 256,
+                      '; complete, it waits for the space bar' if pic.get('wait') else '')
+                  + ('; the program starts on a clear screen' if pic.get('clear') else ''))
         if gaps:
             print('  gaps filled with zeros: %s' % ', '.join(f(g) for g in gaps))
     return out, dict(target=t, load=load, n=n, entry=entry, data=data, stream=facts['stream'],
                      decoder=facts['decoder'], stub=facts['stub'], turbo=turbo, flash=flash, hold=hold,
                      mode=lay['mode'], fold=fold, blank=lay['blank'], mem=mem, sei=sei, speed=speed, basic=basic,
                      sys=facts['sys'], cli=lay['cli'], seid=lay['sei'],
-                     load_end=end & 0xffff if set_end else None, image=(load, end), delta=D[0])
+                     load_end=end & 0xffff if set_end else None, image=(load, end), delta=D[0],
+                     pic=pic, lab=dict(facts['lab'], **pic_leave()[1]) if pic else facts['lab'])
 
 
 def check(out, info):
@@ -961,17 +1301,82 @@ def check(out, info):
     s.sp = 0xfd
     s.pc = info['sys']
     lo, hi = info['load'], info['load'] + info['n']
+    why = []
+    pic = info.get('pic')
     try:
+        if pic:
+            # the picture first: to the decoder's second start, where it is all on the screen
+            before = {0xd016: 0xc8, 0xd018: 0x15, 0xdd00: 0x97, 0xd021: 0xf6}
+            for reg, v in before.items():
+                s.io[reg] = v
+            s.mem[0x0286] = 0x0e
+            s.run_c64(info['lab']['ggpf'], limit=4 * 10 ** 9)
+            info['pic_on'] = s.cycles
+            s.run_c64(info['lab']['ggnext'], limit=4 * 10 ** 9)
+            info['pic_cycles'] = s.cycles
+            if bytes(s.mem[0xe000:0xe000 + 8000]) != pic['bitmap']:
+                why.append("the picture's bitmap is not at $e000")
+            # ... at the program's end it has kept step: all but the last page's cells are in
+            L = info['lab']
+            s.run_c64(L['ggpend'], limit=4 * 10 ** 9)
+            cells = 1000 if s.mem[L['ggcell']] == 0x60 else (s.mem[L['ggc1'] + 2] - 0xd4) * 256 + s.mem[L['ggcx'] + 1]
+            info['pic_cells'] = cells
+            if cells < 1000 - 64:
+                why.append('the picture is only %d cells in at the end of the unpacking' % cells)
+            # ... and at the finish it is all on the screen
+            s.run_c64(L['ggfin'], limit=4 * 10 ** 9)
+            if bytes(s.mem[0xe000:0xe000 + 8000]) != pic['bitmap']:
+                why.append("the picture's bitmap did not stay at $e000")
+            if bytes(s.mem[0xdc00:0xdc00 + 1000]) != pic['matrix']:
+                why.append("the picture's screen matrix is not all at $dc00")
+            if bytes(c & 15 for c in s.io[0xd800:0xd800 + 1000]) != pic['colour']:
+                why.append("the picture's colours are not all in the colour RAM")
+            for reg, v, mask in ((0xd011, 0x3b, 0x7f), (0xd016, 0x18, 0xff), (0xd018, 0x78, 0xff), (0xdd00, 0, 3),
+                                 (0xd021, pic['bg'], 15), (0xd020, pic['border'], 15)):
+                if s.io[reg] & mask != v:
+                    why.append('showing the picture, $%04x is $%02x' % (reg, s.io[reg]))
+            if pic.get('wait'):
+                # the wait: nothing until the space bar is down, then up again
+                s.io[0xdc01] = 0xff
+                s.run_c64(L['ggk1'], limit=4 * 10 ** 9)
+                c0 = s.cycles
+                waits = lambda: L['ggleave'] <= s.pc < L['gglvb'] + 11 and s.io[0xd011] & 0x20      # (in the leave, the picture on)
+                for _ in range(20000):
+                    s.step()
+                if not waits():
+                    why.append('the picture did not wait for the space bar')
+                s.io[0xdc01] = 0xef
+                for _ in range(40000):
+                    s.step()
+                if not waits():
+                    why.append('the picture did not wait for the space bar to be let go')
+                s.io[0xdc01] = 0xff
+                info['pic_waited'] = s.cycles - c0
         s.run_c64(info['entry'], limit=4 * 10 ** 9, after=100)
     except gg6502.SimError as e:
         print('ggsfx: %s' % e)
         return False, s.cycles
-    why = []
+    if pic:
+        if pic.get('clear'):        # (a clear screen in the picture's colours, the cursor home)
+            del before[0xd021]
+            for reg, v in ((0xd020, pic['border']), (0xd021, pic['bg'])):
+                if s.io[reg] & 15 != v:
+                    why.append('after the picture, $%04x is $%02x, not the picture\'s colour' % (reg, s.io[reg]))
+            if any(c != 0x20 for c in s.mem[0x0400:0x07e8]):
+                why.append('after the picture, the screen is not clear')
+            if (s.mem[0xd3], s.mem[0xd6], s.mem[0xd1], s.mem[0xd2], s.mem[0xf3], s.mem[0xf4]) != (0, 0, 0, 4, 0, 0xd8):
+                why.append('after the picture, the cursor is not home')
+        for reg, v in before.items():
+            if s.io[reg] != v:
+                why.append('after the picture, $%04x is $%02x, not $%02x' % (reg, s.io[reg], v))
+        if any(c != 0x0e for c in s.io[0xd800:0xd800 + 1000]):
+            why.append('after the picture, the colour RAM is not the text colour')
     if bytes(s.mem[lo:hi]) != info['data']:
         bad = next(a for a in range(lo, hi) if s.mem[a] != info['data'][a - lo])
         why.append('the memory differs from $%04x' % bad)
     for reg, v in t.io_init.items():
-        if s.io[reg] != v and not (t.flash and reg == t.flash['reg'] and s.io[reg] & 15 == v & 15):
+        if s.io[reg] != v and not (t.flash and reg == t.flash['reg'] and s.io[reg] & 15 == v & 15) and not (
+                pic and pic.get('clear') and reg == 0xd020):
             why.append('$%04x is $%02x, not $%02x' % (reg, s.io[reg], v))
     if info['blank'] and not info['hold']:
         # a borrowed screen: clean again (where the program does not fill it)
@@ -1009,7 +1414,9 @@ def check(out, info):
 def desfx(prg, t='c64', limit=4 * 10 ** 9):
     """unpack a self-extracting file by running it in the simulator from
     its SYS: (load address, the unpacked bytes, the start address). The
-    program is what code written by the loaded file wrote: the instruction
+    program is what code written by the loaded file wrote (and it starts
+    where such code is first jumped to; a routine of it called by a jsr is
+    the unpacker's own, and runs on): the instruction
     that wrote the most of it, what its neighbours wrote beside that, and
     any in the stack page that wrote 16 bytes or more (a fold's mover;
     Exomizer's decruncher)"""
@@ -1042,18 +1449,32 @@ def desfx(prg, t='c64', limit=4 * 10 ** 9):
         s.io[reg] = v
     s.sp, s.pc = 0xfd, entry
     steps = 0
+    # (a file that waits for a key before it starts, as --pic-wait's does: on a C64 or C128 the
+    # space bar goes down and up again, every 65536 instructions)
+    keys = bool(t.flash) and t.flash['reg'] == 0xd020
+    if keys:
+        s.io[0xdc01] = 0xff
+    inner = None
     while True:
+        jsr = s.mem[s.pc] == 0x20
         try:
             s.step()
         except gg6502.SimError as e:
             sys.exit('ggsfx: the file stops in the simulator: %s' % e)
         steps += 1
+        if keys and not steps & 0xffff:
+            s.io[0xdc01] = 0xef if steps & 0x10000 else 0xff
         pc = s.pc
         k = mach.kind(s, pc)
         if k != 'ram':
             break                                           # (into a ROM: a BASIC RUN, say)
-        if gen[pc] >= 2 and pc >= 0x0200:
-            break                                           # (code written by written code: the program)
+        if inner is not None:
+            if s.sp > inner:
+                inner = None                                # (back from it)
+        elif gen[pc] >= 2 and pc >= 0x0200:
+            if not jsr:
+                break                                       # (code written by written code: the program)
+            inner = s.sp            # (called, not jumped to: a routine the unpacker unpacked for itself, as --pic's leave)
         if s.cycles > limit:
             sys.exit('ggsfx: the file runs too long in the simulator')
     counts = {}
@@ -1067,7 +1488,15 @@ def desfx(prg, t='c64', limit=4 * 10 ** 9):
     # Exomizer's decruncher; not a decrunch effect's odd byte)
     writers = {main_writer} | {w for w, c in counts.items() if 0x0100 <= w < 0x0200 and c >= 16}
     prog = [a for a in range(0x0200, 0x10000) if gen[a] >= 2 and writer[a] in writers]
-    lo, hi = prog[0], prog[-1] + 1
+    # (parts a page or more apart: a picture unpacked beside the program. The part with the start)
+    parts = [[prog[0], prog[0] + 1]]
+    for a in prog[1:]:
+        if a - parts[-1][1] >= 256:
+            parts.append([a, a + 1])
+        else:
+            parts[-1][1] = a + 1
+    home = [q for q in parts if q[0] <= pc < q[1]]
+    lo, hi = home[0] if home else (prog[0], prog[-1] + 1)
     # (a decoder with more than one store: literals by one, copies by another. What the main
     # writer's neighbours wrote right beside its bytes belongs too)
     near = lambda a: gen[a] >= 2 and abs(writer[a] - main_writer) < 256
@@ -1118,6 +1547,18 @@ def main():
                     help='delta matches (copies with a constant added: tables, ramps): auto keeps the smaller '
                          'file of with and without (default); they need 40 bytes more of decoder and a page '
                          'more of work RAM')
+    ap.add_argument('--pic', metavar='FILE',
+                    help='a Koala picture (C64) that fills in on the screen as the program unpacks, a progress bar, '
+                         'complete as the unpacking ends (no border flash); the program must end below $d400')
+    ap.add_argument('--pic-wait', action='store_true',
+                    help='with --pic: the complete picture stays until the space bar (or a fire button) is pressed '
+                         'and let go, then the program starts')
+    ap.add_argument('--pic-clear', action='store_true',
+                    help="with --pic: the program starts on a clear screen in the picture's border and background "
+                         "colours, the cursor home, where otherwise the screen comes back as it was (READY. and all)")
+    ap.add_argument('--pic-border', type=number, default=None, metavar='N',
+                    help="with --pic: the border's colour, 0-15, while the picture shows (default: the picture's "
+                         "background colour)")
     ap.add_argument('--desfx', action='store_true', help='unpack a self-extracting file instead')
     ap.add_argument('--no-check', action='store_true')
     a = ap.parse_args()
@@ -1137,16 +1578,20 @@ def main():
         print('unpacked $%04x-$%04x (%d bytes); it starts at $%04x' % (lo, lo + len(body) - 1, len(body), pc))
         return
     start = a.start or ('$%04x' % a.entry if a.entry is not None else 'sys')
+    if not a.pic and (a.pic_wait or a.pic_clear or a.pic_border is not None):
+        sys.exit('ggsfx: --pic-wait, --pic-clear and --pic-border go with --pic')
     pieces = [load_input(f) for f in files]
     out, info = build(pieces, t, start, turbo=not a.no_turbo, flash=not a.no_flash, hold=a.hold, passes=a.passes,
                       mem=a.mem, sei=a.sei, speed=a.speed, text=a.text, enter=a.enter, exit_=a.exit, effect=a.effect,
-                      max_offset=a.max_offset, max_length=a.max_length, basic_end_ptrs=not a.no_return, delta=a.delta)
+                      max_offset=a.max_offset, max_length=a.max_length, basic_end_ptrs=not a.no_return, delta=a.delta,
+                      pic=load_picture(a.pic, a.pic_border, a.pic_wait, a.pic_clear) if a.pic else None)
     if not a.no_check:
         ok, cyc = check(out, info)
         if not ok:
             sys.exit('ggsfx: the simulator did not unpack it')
-        print('checked: unpacks in the simulator in %d cycles (%.1f s at %.2f MHz%s)' % (
-            cyc, cyc / t.clock, t.clock / 1e6, ', before any turbo' if t.turbo and not a.no_turbo else ''))
+        print('checked: unpacks in the simulator in %d cycles (%.1f s at %.2f MHz%s)%s' % (
+            cyc, cyc / t.clock, t.clock / 1e6, ', before any turbo' if t.turbo and not a.no_turbo else '',
+            '; the picture starts to draw after %.1f s' % (info['pic_on'] / t.clock) if a.pic else ''))
     open(out_name, 'wb').write(out)
 
 

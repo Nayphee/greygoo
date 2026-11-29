@@ -42,6 +42,8 @@ class Machine:
 
 
 class C64(Machine):
+    raster = (312, 63)          # (the simulator's $d012/$d011: a PAL VIC-II's lines and cycles a line)
+
     def kind_cfg(self, port, a):
         if a < 0xa000 or 0xc000 <= a < 0xd000:
             return 'ram'

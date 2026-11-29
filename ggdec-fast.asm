@@ -418,4 +418,8 @@ ggsq    stx r0l                 ; the quarter squares (x = 0): q(i + 1) =
         lda @q1+2
         cmp #>sqhi               ; (the high bytes' page: both halves done)
         bne @q
+        lda #>sqlo              ; (the decoder runs again after a picture: the stores as they were) {pic}
+        sta @q1+2               ; {pic}
+        lda #>sqhi              ; {pic}
+        sta @q2+2               ; {pic}
         rts
