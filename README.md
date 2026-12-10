@@ -1,4 +1,4 @@
-# greygoo 1.2
+# greygoo 1.2.1
 
 A cruncher for Commodore 8-bit programs that trades unpacking time for
 size. By Nathan Butcher, driven by Claude Opus 5.5.
@@ -364,7 +364,10 @@ Everything below passed for this release.
   display's registers), the wait for the space bar and its release with
   `--pic-wait`, and the display as it was when the program started (with
   `--pic-clear`: the clear screen, the picture's colours, the cursor
-  home). In VICE, *Claw Machine Simulator* with a picture, `--pic-wait`
+  home). A picture made to tempt the cruncher into copying from the
+  screen matrix while the cells go into it (the fault in 1.2) is packed
+  and checked too, and its stream decoded with those bytes changed under
+  it. In VICE, *Claw Machine Simulator* with a picture, `--pic-wait`
   and `--pic-clear` filled it in, waited, started on a fire button on a
   clear screen, and was byte for byte the game; each of the four changes
   of the display was made on raster line 13, out of sight.
@@ -398,6 +401,16 @@ Everything below passed for this release.
 | `tests/ggtest.py` | the self-test |
 
 ## Changes
+
+**1.2.1** (2026-11-30)
+- Fixed: `--pic` refused some pictures at its own check ("the picture's
+  bitmap is not at $e000"), whatever the `--speed`. The picture's packed
+  data could copy bytes from the screen matrix at `$dc00` after the
+  first cells had gone into it. Now it never reads there once the bitmap
+  has started. On the pictures tried this cost one byte at most.
+- Files that 1.2 wrote and checked are sound, and need no repacking.
+  Only a file made with both `--pic` and `--no-check` could have the
+  fault: pack it again.
 
 **1.2** (2026-11-27)
 - `--pic`: a Koala picture as the progress bar (C64). It fills in on the

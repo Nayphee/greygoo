@@ -20,8 +20,10 @@
      program unpacks, at --speed 0 and at 3 with --pic-wait and
      --pic-clear (ggsfx.py's own check sees it in step with the
      unpacking, all on the screen at the finish, waiting for the space
-     bar, and the clear screen at the program's start), and --desfx back
-     to the program
+     bar, and the clear screen at the program's start), --desfx back
+     to the program, and a picture on black whose bitmap would pack best
+     with a match from the screen matrix the cells go into as it unpacks
+     (1.2 refused it)
 
 Copyright (c) 2026 Nathan Butcher, driven by Claude Opus 5.5. zlib licence: see LICENSE.
 """
@@ -102,16 +104,24 @@ def sys_program(rng, start, end):
     return bytes([start & 255, start >> 8]) + body
 
 
-def koala(rng):
-    """a made-up Koala picture: bands and blocks, so that it packs"""
+def koala(rng, black=False):
+    """a made-up Koala picture: bands and blocks, so that it packs. black:
+    on a black background, and in its bitmap, once, the colours' last
+    byte eight times and sixteen zeros: just what lies where the staged
+    colours end and the screen matrix of the background colour starts, so
+    the cheapest way to pack them is a match from there, from the cells
+    the unpacker has changed by then"""
     bitmap = bytearray()
     for row in range(25):
         for col in range(40):
-            v = (0x1b, 0xe4, 0x55, 0xaa, 0x00, 0xff)[(row // 3 + col // 5) % 6]
+            v = (0x1b, 0xe4, 0x55, 0xaa, 0x6c if black else 0x00, 0xff)[(row // 3 + col // 5) % 6]
             bitmap += bytes((v if (y + row) & 1 else v ^ 0xff) if col % 7 == 3 else v for y in range(8))
     matrix = bytes(((r // 4 + c // 8) * 17 + 0x21) & 255 for r in range(25) for c in range(40))
     colour = bytes((r + c // 10) & 15 for r in range(25) for c in range(40))
-    return bytes([0x00, 0x60]) + bytes(bitmap) + matrix + colour + bytes([rng.randrange(1, 16)])
+    if black:
+        at = (10 * 40 + 20) * 8
+        bitmap[at:at + 24] = colour[-1:] * 8 + bytes(16)
+    return bytes([0x00, 0x60]) + bytes(bitmap) + matrix + colour + bytes([0 if black else rng.randrange(1, 16)])
 
 
 def unpack_6502(data, stream, out, speed=0):
@@ -280,6 +290,18 @@ def main():
         back = os.path.join(tmp, 'picback.prg')
         subprocess.run([PY, os.path.join(ROOT, 'ggsfx.py'), '--desfx', dst, back], capture_output=True)
         report('ggsfx.py --desfx on a file with a picture', (open(back, 'rb').read() if os.path.exists(back) else b'') == prog)
+        klb = os.path.join(tmp, 'black.kla')
+        open(klb, 'wb').write(koala(rng, black=True))
+        img = ggsfx.picture_image(ggsfx.load_picture(klb))
+        b, v0, v1 = ggsfx.PIC_CHANGES
+        reads = []
+        for vol in (None, ggsfx.PIC_CHANGES):       # (decoded as where the cells change: without the rule it must go wrong)
+            got = GG.decode(GG.crunch(img, passes=2, volatile=vol), len(img), 0, ggsfx.PIC_CHANGES)
+            reads.append(got[:v0] + got[v1:] != img[:v0] + img[v1:])
+        report("the picture's stream keeps off the bytes that change as it unpacks (and would not without the rule)",
+               reads == [True, False])
+        good, dst, text = sfx(['--pic', klb], [('', prog)], tmp)
+        report('ggsfx.py --pic with that picture', good, text)
     print('all passed' if not failures else '%d failed' % failures)
     sys.exit(1 if failures else 0)
 

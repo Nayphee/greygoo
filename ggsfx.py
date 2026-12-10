@@ -418,6 +418,13 @@ def move_src(k, what, src, dst, n):
 # again; after the program the finish can wait for the space bar.
 PIC = (0xd400, 0x10000)
 PIC_END = 0xff40
+# The cells go into the matrix at $dc00 while the picture's own stream is
+# still unpacking (from the bitmap's start on), so that stream must not
+# read there from then on: no match of the bitmap's (or of the leave's)
+# from the matrix of the background colour, however well its bytes would
+# do. As greygoo.crunch's volatile: (bytes out when the changes start,
+# the changing bytes' start, their end).
+PIC_CHANGES = (0xe000 - PIC[0], 0xdc00 - PIC[0], 0xdc00 - PIC[0] + 1000)
 PICTURE = """
 ; the picture is unpacked: the decoder set for the program (its start
 ; table, stream and end patched from ggpval) and run again
@@ -794,17 +801,22 @@ def build(pieces, t='c64', start='sys', verbose=True, turbo=True, flash=True, ho
         stream's length, the image's)"""
         if D[0] not in pic_streams:
             img = picture_image(pic) + pic_leave()[0]
-            st_ = crunch(img)
+            st_ = crunch(img, PIC_CHANGES)
             body_, place_, ini_ = layout(st_, len(img), PIC[0], speed=speed)
             if place_ + len(body_) > 0x10000:
                 sys.exit('ggsfx: the picture does not pack well enough to unpack in place below $ffff')
             pic_streams[D[0]] = (body_, place_, ini_, len(st_), len(img))
         return pic_streams[D[0]]
 
-    def crunch(img):
+    def crunch(img, volatile=None):
         kw = {} if passes is None else {'passes': passes}
-        st_ = GG.crunch(img, max_offset=max_offset, max_length=max_length, delta=D[0], speed=speed, **kw)
+        st_ = GG.crunch(img, max_offset=max_offset, max_length=max_length, delta=D[0], speed=speed,
+                        volatile=volatile, **kw)
         assert GG.decode(st_, len(img), speed) == img, 'the stream does not decode'
+        if volatile:
+            b, v0, v1 = volatile
+            got = GG.decode(st_, len(img), speed, volatile)
+            assert got[:v0] + got[v1:] == img[:v0] + img[v1:], 'the stream reads bytes that change as it unpacks'
         return st_
 
     turbo_on = turbo and t.turbo is not None

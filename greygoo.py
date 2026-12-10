@@ -261,10 +261,33 @@ def encode(data, tokens, events=None):
     return enc.finish()
 
 
-def decode(stream, n, speed=0):
+class Changing(bytearray):
+    """an output whose bytes at v0..v1-1 are all changed at the moment its
+    b-th byte has been written (volatile = (b, v0, v1))"""
+
+    def __init__(self, volatile):
+        bytearray.__init__(self)
+        self.volatile = volatile
+
+    def append(self, v):
+        bytearray.append(self, v)
+        b, v0, v1 = self.volatile
+        if len(self) == b:
+            for k in range(v0, v1):
+                self[k] ^= 0xff
+
+
+def decode(stream, n, speed=0, volatile=None):
+    """the n bytes of stream; with volatile = (b, v0, v1), decoded as
+    where something else changes the output's bytes at v0..v1-1 once b
+    bytes are out (every one of them is changed, just then): the result
+    is the data but for those bytes only if the stream never reads them
+    after that"""
     with at_speed(speed):
         dec = G.coders(speed)[1](stream)
         cod = Codec(G.Model(dec))
+        if volatile:
+            cod.out = Changing(volatile)
         while len(cod.out) < n:
             cod.token()
         return bytes(cod.out[:n])
@@ -473,6 +496,34 @@ def rep_length(data, i, r, maxl):
     return l
 
 
+def reach(volatile, i, o):
+    """the longest token at i with offset o that volatile = (b, v0, v1)
+    allows. Once b bytes are out, the bytes at v0..v1-1 may have been
+    changed by something else, so nothing may read them from then on:
+    not a copy for the byte at b or a later one, nor the byte a literal
+    after the token is coded against (the one at the offset from the
+    token's end)"""
+    b, v0, v1 = volatile
+    if max(i, b) - o >= v1:
+        return MAXLEN
+    return max(b - i, v0 + o - i) - 1
+
+
+def within(lists, volatile, extra=0):
+    """the match lists (their tokens extra bytes longer than their
+    lengths) cut to what volatile allows"""
+    out = []
+    for i, c in enumerate(lists):
+        keep, best = [], 1
+        for l, o in c:
+            l = min(l, reach(volatile, i, o) - extra)
+            if l > best:
+                keep.append((l, o))
+                best = l
+        out.append(keep)
+    return out
+
+
 def lengths_to_try(lo, hi):
     """every length up to 32, then a thinning set, and hi itself"""
     L = lo
@@ -487,11 +538,12 @@ def lengths_to_try(lo, hi):
 
 
 # ------------------------------------------------------------------ the parse
-def parse(data, prices, K=4, matches=None, shift=30, dmatches=None):
+def parse(data, prices, K=4, matches=None, shift=30, dmatches=None, volatile=None):
     """the cheapest token sequence under prices (one Prices, or a list of
     them by position >> shift): a forward shortest path whose states
     carry the reps and the last two kinds (the K cheapest distinct states
-    a position)"""
+    a position); volatile: see reach() (matches and dmatches given must
+    be within it already)"""
     n = len(data)
     if matches is None:
         matches = find_matches(data)
@@ -536,7 +588,9 @@ def parse(data, prices, K=4, matches=None, shift=30, dmatches=None):
                 if j and r in reps[:j]:
                     continue
                 lr = rep_length(data, i, r, maxl)
-                if lr == 0:
+                if volatile:
+                    lr = min(lr, reach(volatile, i, r))
+                if lr <= 0:
                     continue
                 if NREP == 1:
                     sel = 0.0
@@ -552,7 +606,7 @@ def parse(data, prices, K=4, matches=None, shift=30, dmatches=None):
             # near bytes: every offset that is not the last one (each
             # leaves a different last offset)
             for o in range(1, min(NEAR, i) + 1):
-                if data[i - o] == data[i] and o != reps[0]:
+                if data[i - o] == data[i] and o != reps[0] and (not volatile or reach(volatile, i, o) >= 1):
                     relax(i + 1, base + P.bit(('isNear', hist), 1) + P.near(o), (hist[1], 3),
                           (o,) + reps[:NREP - 1], (here, ('N', o)))
             # delta matches (dmatches: matches of the byte differences, one
@@ -645,7 +699,7 @@ SHIFT, WINDOW, PRIOR = 11, 1, 16.0
 
 
 def crunch(data, passes=int(os.environ.get('GG_PASSES', '6')), K=int(os.environ.get('GG_K', '8')), verbose=False,
-           max_offset=None, max_length=None, delta=False, speed=0):
+           max_offset=None, max_length=None, delta=False, speed=0, volatile=None):
     """parse and encode, pricing each parse by the statistics of the last
     encode: the first by neutral guesses, the second by the whole file's
     counts, the rest by local counts (blocks of 2^SHIFT bytes); the
@@ -654,22 +708,26 @@ def crunch(data, passes=int(os.environ.get('GG_PASSES', '6')), K=int(os.environ.
     must have them: has_delta says whether the stream came to use any);
     speed: the level the stream is for (0 and 1: the same stream; 2: the
     table coder; 3: with offsets' mantissas and plain literals as bypass
-    bits)"""
+    bits); volatile = (b, v0, v1): for data unpacked where something else
+    changes the output's bytes at v0..v1-1 once b bytes are out: the
+    stream never reads those bytes after that (see reach())"""
     global MAXLEN
     keep = MAXLEN
     if max_length is not None:
         MAXLEN = max(2, min(MAXLEN, max_length))
     try:
         with at_speed(speed):
-            return _crunch(data, passes, K, verbose, max_offset, delta)
+            return _crunch(data, passes, K, verbose, max_offset, delta, volatile)
     finally:
         MAXLEN = keep
 
 
-def _crunch(data, passes, K, verbose, max_offset, delta=False):
+def _crunch(data, passes, K, verbose, max_offset, delta=False, volatile=None):
     matches = find_matches(data)
     if max_offset is not None:
         matches = [[(l, o) for l, o in c if o <= max_offset] for c in matches]
+    if volatile:
+        matches = within(matches, volatile)
     dmatches = None
     if delta and len(data) > 3:
         # data[i..i+L] = data[i-o..] + d  <=>  the differences match from i for L
@@ -677,11 +735,13 @@ def _crunch(data, passes, K, verbose, max_offset, delta=False):
         dm = find_matches(diff)
         if max_offset is not None:
             dm = [[(l, o) for l, o in c if o <= max_offset] for c in dm]
+        if volatile:
+            dm = within(dm, volatile, 1)
         dmatches = dm + [[]] * (len(data) + 1 - len(dm))
     prices, shift = Prices(), 30
     best = None
     for p in range(passes):
-        toks, est = parse(data, prices, K, matches, shift, dmatches)
+        toks, est = parse(data, prices, K, matches, shift, dmatches, volatile)
         events = []
         stream = encode(data, toks, events)
         if verbose:
