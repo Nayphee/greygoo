@@ -1,4 +1,4 @@
-# greygoo 1.2.1
+# greygoo 1.3
 
 A cruncher for Commodore 8-bit programs that trades unpacking time for
 size. By Nathan Butcher, driven by Claude Opus 5.5.
@@ -19,15 +19,10 @@ waiting and putting some tea on.
 MEGA65 support was not built because I didn't have the ROM available to
 drive the emulator for Claude to use.
 
-On the seven released C64 games it was tested on, its self-extracting
-files are 7-14% smaller than Exomizer 3.1.2's at its best settings (10.9%
-overall). They also unpack 13-15 times more slowly: 35 to 70 seconds on a
-stock C64. `--speed` trades a little of the size back for time: at
-`--speed 2` the files are 1.2% bigger and unpack in 13 to 26 seconds, at
-`--speed 3` 4.8% bigger and 8 to 16 seconds. On
-an Ultimate 64 or C64 Ultimate with its turbo registers
-enabled, the unpacker switches the turbo on while it works; there a 47 KB
-game unpacks in under a second once the turbo is running.
+Version 1.3 packs more tightly and unpacks faster on the nine C64 games
+in our test set. It keeps the 1.2.1 stream formats and working RAM
+requirements. Use the same speed level and delta option when building
+a decoder. Levels 0 and 1 still accept each other's streams.
 
 It packs for the C64, C128, Plus/4, C16, VIC-20 (unexpanded and with every
 common expansion) and PET 4032. Programs can sit anywhere in memory, under
@@ -81,7 +76,7 @@ unpacking takes at the machine's normal clock.
 | `--delta auto\|on\|off` | delta matches (see How it works). `auto` (default) packs both ways and keeps the smaller file; `off` halves the packing time |
 | `--hold` | end in a loop instead of starting the program, before the memory configuration goes back: for reading the unpacked memory back from real hardware |
 | `--desfx` | unpack a self-extracting file instead (ours or another cruncher's), by running it in the simulator |
-| `--passes N` | parse passes (default 6); fewer is quicker and a little bigger |
+| `--passes N` | parse passes (default 8). Use 6 to skip the two new searches |
 | `--no-check` | skip the simulator run |
 
 For your own programs:
@@ -92,73 +87,16 @@ For your own programs:
     python3 greygoo.py data.bin data.gg               # a raw stream (2-byte length first)
     python3 greygoo.py -d data.gg data.bin            # and back
 
-`docs/decoder.md` has the details. The cruncher is Python and thorough:
-about 90 s and 260 MB of memory for a 47 KB program (half the time with
-`--delta off`).
+`docs/decoder.md` has the details. Packing time depends on the input. To reduce it, try
+`--passes 6` or `--delta off`. Keep the default simulator check enabled
+for files you distribute.
 
 ## Results
 
-Self-extracting C64 files with the defaults (grey border, turbo pokes,
-BASIC left as the program's LOAD would). They are compared with Exomizer
-3.1.2's `sfx sys` at the best of four settings (default, `-P+16`,
-`-M256`, both). Unpacking times are at 1 MHz, from the cycle-counting
-simulator, and every file was checked there byte for byte.
-
-| program | size | Exomizer | greygoo | change |
-|---|---|---|---|---|
-| *Asteroids* 1.1 | 50,175 | 17,462 (3.7 s) | 15,907 (47.6 s) | -8.9% |
-| *Asteroids Deluxe* 1.1 | 50,175 | 24,754 (4.7 s) | 22,362 (66.4 s) | -9.7% |
-| *Claw Machine Simulator* 1.0 | 22,462 | 15,015 (2.7 s) | 13,941 (40.5 s) | -7.2% |
-| *International Table Soccer* 1.0 | 36,360 | 12,954 (2.8 s) | 11,763 (35.3 s) | -9.2% |
-| *Monaco GP 64*: Monaco GP | 51,069 | 25,188 (5.0 s) | 21,596 (67.6 s) | -14.3% |
-| *Monaco GP 64*: Pro Monaco GP | 51,104 | 25,845 (5.1 s) | 22,204 (69.3 s) | -14.1% |
-| *Shuttle Invader* 1.0 | 33,881 | 16,228 (3.2 s) | 14,752 (43.9 s) | -9.1% |
-| total | | 137,446 | 122,525 | -10.9% |
-
-These are finished, released games, each as its release build before any
-packing. All seven came out smaller with delta matches (Monaco GP would
-be 22,087 without them). With `--no-return` each is about 25 bytes
-smaller.
-
-**`--speed`** gives some of the size back for a faster unpacker. The same
-seven games:
-
-| `--speed` | total | against Exomizer | unpacks in | times Exomizer's | work area |
-|---|---|---|---|---|---|
-| 0 (default) | 122,525 | -10.9% | 35-69 s | 13-15 | 1.75 KB |
-| 1 | 123,282 | -10.3% | 24-46 s | 9-10 | 2.75 KB |
-| 2 | 123,940 | -9.8% | 13-26 s | 4.7-5.6 | 4.25 KB |
-| 3 | 128,433 | -6.6% | 8-16 s | 2.9-3.5 | 4.25 KB |
-
-- **0** is the smallest file.
-- **1** unpacks the same packed data with a table-driven multiply: about
-  100 bytes more of unpacker, 1.5 times as fast.
-- **2** changes the arithmetic so that nothing is multiplied at all (see
-  How it works): 2.7 times as fast as 0. The packed data grows by about
-  0.15% and the unpacker by about 170 bytes, so a file is about 90 bytes
-  bigger than at 1.
-- **3** also leaves the parts that compress least uncompressed (plain
-  literals, the lower bits of lengths and offsets): 4.3 times as fast as
-  0, for about 4% more packed data.
-
-Other crunchers on the same seven: Dali 0.3.5 137,767 (1.6-2.9 s),
-Subsizer 0.6 140,719 (3.2-6.1 s), TSCrunch 1.3.1 166,524 (0.8-1.8 s).
-Raw streams on a mixed set (the seven programs, a Python source, English
-text):
-
-| | total |
-|---|---|
-| Exomizer 3.1.2 (best of four settings) | 167,892 |
-| Shrinkler, `-9` (Amiga intro packer, LZ + range coder) | 158,638 |
-| greygoo | 148,753 |
-
-**On real hardware** (a C64 Ultimate, PAL, with an earlier version's
-unpacker, 2026-09-29): with the turbo off, a 47 KB game unpacked in
-56.1 s, and all 46,774 bytes read back from the machine were identical to
-the original. With Turbo Control set to *U64 Turbo Registers* at 64 MHz,
-it took 3.1 s after a reset. The firmware kept the CPU at 1 MHz for the
-first 2.3 s, then the remaining 45 KB took 0.85 s. Every target in this
-release was run in VICE (see Checks).
+See [the 1.3 measurements](docs/results.md) for complete C64 file sizes
+and cycle counts at all four speeds. These timings use the built-in
+simulator. Earlier releases were also tried on real hardware and in
+VICE. Version 1.3 was tested in software only.
 
 ## What a packed program does to the machine
 
@@ -166,7 +104,7 @@ release was run in VICE (see Checks).
   followed by a short stub. The stub moves the packed data and the
   unpacker into place and jumps to the unpacker. The unpacker rebuilds
   the program in place from its load address upwards.
-- **Memory:** the unpacker (530-570 bytes; up to about 750 with `--speed`) and
+- **Memory:** the unpacker (about 550-600 bytes by default, more with `--speed`) and
   a 1.5-1.75 KB work area (up to 4.25 KB with `--speed`) go wherever
   there is room, above or below the program. They can sit under
   the ROMs, and the work area even under the I/O. The screen is used as a
@@ -243,7 +181,7 @@ two frames of a flat colour between: no frame shows half of each.
   colour RAM in the text's colour. The picture's data is left in the RAM
   from `$dc00` up.
 
-*Claw Machine Simulator* with its own loading picture: 17,251 bytes
+In an earlier release, *Claw Machine Simulator* with its own loading picture took 17,251 bytes
 instead of 13,941 (17,292 with `--pic-wait --pic-clear`), and 51 s
 instead of 41 s. Measured every five seconds,
 the part of the picture on the screen stayed within five hundredths of
@@ -288,14 +226,17 @@ the first bit that differs (LZMA's "matched literal" idea, implemented
 anew). Lengths and offsets are Elias-gamma-like codes whose first bits are
 adaptive. `docs/format.md` has every detail.
 
-**The parse** is optimal for the bit prices it is given: a shortest path
-over positions whose states carry the last two token kinds and the repeat
-offset. There are six passes, each priced by the statistics of the
-previous one: the second by the whole file's, the rest by those of each
-2 KB stretch and its neighbours, mixed with the whole file's. That way the
-parse follows the file's changing contents.
+**The parse** keeps up to eight candidate states at each position. Each
+records the previous two token kinds and the most recent offset.
+The first six passes use initial prices, then whole-file statistics,
+then statistics from neighbouring 2 KB blocks. Pass seven uses 1 KB
+blocks and gives local observations more weight. Both new passes try
+up to two extra offsets for short matches and retain the cheapest
+new-match path for each previous token kind. Pass eight also replays
+the coder's probability updates and blends their block averages with
+local prices. The smallest encoded stream from any pass wins.
 
-**The unpacker** is 466 bytes of 6502 including its start table (506
+**The unpacker** is 485 bytes of 6502 including its start table (525
 with delta matches), and
 follows the Python coder to the bit. A few techniques keep it small:
 - The multiply has no loop counter: a marker bit above the multiplier
@@ -334,55 +275,18 @@ spare) that the output never overwrites input not yet read.
 
 ## Checks
 
-Everything below passed for this release.
+Run these from the unzipped directory with Python 3.
 
-- **Real programs:** the seven above, packed and run in the simulator from
-  `SYS` to the program's start, then compared byte for byte. The
-  simulator models each machine's banking. It stops with an error if code
-  ever runs outside RAM or reads a ROM where RAM was meant. This was done
-  at every `--speed`. Two of the packed games (Monaco GP and *Asteroids
-  Deluxe*, at `--speed 0`) were also run in VICE, and *Shuttle Invader* at
-  `--speed 2` and `3`: unpacked byte for byte, and each game started.
-- **Every target in VICE:** C64, C128, Plus/4, C16 and PET 4032, and the
-  VIC-20 unexpanded and with 3 KB, 8 KB and all its expansions. Each
-  packed program unpacked byte for byte, started and returned to BASIC
-  (these runs used generated programs, `--speed 0` and the decoder
-  without delta matches; the one with them ran the games above. At
-  `--speed 1` to `3` the other machines were checked in the simulator
-  only).
-  BASIC worked afterwards (floating point, strings, loops), and
-  `--start basic` RUN a BASIC program on every machine.
-- **Edge cases:** programs reaching under the KERNAL and over the I/O
-  area, from `$0200`, to `$ffff` (folded), and refusals (too small, no
-  room), at every `--speed`.
-- **Features:** merged files, `systrim`, `basic`, `bin`, text after the
-  `SYS`, custom code, offset limits, and `--desfx` back to the input (on
-  Exomizer's files too), at every `--speed`.
-- **The picture:** at every `--speed` the simulator saw the picture in
-  step with the unpacking at the program's last byte, all of it on the
-  screen at the finish (bitmap, screen matrix, colour RAM and the
-  display's registers), the wait for the space bar and its release with
-  `--pic-wait`, and the display as it was when the program started (with
-  `--pic-clear`: the clear screen, the picture's colours, the cursor
-  home). A picture made to tempt the cruncher into copying from the
-  screen matrix while the cells go into it (the fault in 1.2) is packed
-  and checked too, and its stream decoded with those bytes changed under
-  it. In VICE, *Claw Machine Simulator* with a picture, `--pic-wait`
-  and `--pic-clear` filled it in, waited, started on a fire button on a
-  clear screen, and was byte for byte the game; each of the four changes
-  of the display was made on raster line 13, out of sight.
-- **The decoder for your own programs:** both input modes and the decoder
-  of every `--speed` unpacked in the simulator. The CBM prg Studio syntax was
-  assembled byte for byte the same by another assembler.
-- **Generated data:** streams unpacked in place by the 6502 decoder at odd
-  addresses (tiny files, 50 KB runs, offsets up to 44 KB, noise, text,
-  tables and ramps), with the decoder of every `--speed`, with and
-  without delta matches.
-- **gg6502 against other tools:** the same bytes as another 6502
-  assembler, and the same registers, flags, memory and cycle counts as
-  another simulator.
+    python3 tests/ggtest.py
+    python3 tests/regression.py
+    python3 tests/decisions.py
 
-`python3 tests/ggtest.py` runs a quicker version (a few minutes).
+The first tests the packer, self-extractors and decoder. The second
+checks repeated calls, page hooks, output ending at `$ffff`, long
+offsets and limits on memory placement. The third checks both sides of
+each arithmetic split for every normalised high byte and probability
+from 15 through 241, with delta support enabled and disabled. See
+[the release test report](docs/results.md) for coverage and limitations.
 
 ## Files
 
@@ -398,9 +302,24 @@ Everything below passed for this release.
 | `docs/format.md` | the stream format |
 | `docs/decoder.md` | using the decoder in your own program |
 | `docs/targets.md` | the machines |
-| `tests/ggtest.py` | the self-test |
+| `tests/` | self-test, regression cases and arithmetic checks |
 
 ## Changes
+
+**1.3** (2026-12-16)
+
+- Two additional search passes improve compression. Use `--passes 6`
+  for the original search. The range encoder now finds its shortest
+  final bit prefix directly.
+- Speed 0 uses a shift for a probability of one half. Speed 1 reuses
+  the probability already in zero page. Levels 2 and 3 look up the
+  split page and share a single copy loop for ordinary and delta copies.
+- All levels recognise an output ending at `$ffff`. The speed 1 library
+  routine restores its table builder for the next call. Regenerate
+  your decoder with `ggasm.py` to get these fixes.
+- The packer checks memory placement for `--mem` and honours short
+  `--max-offset` limits for near bytes. Round-trip checks remain active
+  with Python optimisation enabled.
 
 **1.2.1** (2026-11-30)
 - Fixed: `--pic` refused some pictures at its own check ("the picture's

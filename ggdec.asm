@@ -91,11 +91,13 @@ ggdec   ldx #ggilen-1           ; the state from ggini
         inc pp+1
         dex
         bne @p
-@loop   lda ggout               ; the end?
+@loop   lda ggout+1             ; compare for equality: $0000 also ends at $ffff
+        cmp #>ggend
+        bne @go
+        lda ggout
         cmp #<ggend
-        lda ggout+1
-        sbc #>ggend
-        bcs ggdone
+        beq ggdone
+@go
         lda #>small             ; isM by the last two kinds
         sta pp+1
         lda hist
@@ -312,7 +314,16 @@ dshift  rol cm
         asl rm
         rol rh
         bpl dnorm
-dmul    lda #0                  ; rh * p: shift and add, until the
+dmul    lda prob                ; at p = 128 the product is rh shifted left seven
+        cmp #128
+        bne @normal
+        lda #0
+        sta plo
+        lda rh
+        lsr a
+        ror plo
+        bcc @finish             ; always: plo was zero
+@normal lda #0                  ; rh * p: shift and add, until the
         sec                     ; marker bit leaves prob
         ror prob
 @ml     bcc @mn
@@ -322,7 +333,7 @@ dmul    lda #0                  ; rh * p: shift and add, until the
         ror plo
         lsr prob
         bne @ml
-        sta phi
+@finish sta phi
         lda cm                  ; the code against the split
         cmp plo
         lda ch

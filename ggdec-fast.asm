@@ -1,5 +1,5 @@
 ; ------------------------------------------------------------
-; ggdec.asm - greygoo's decoder (format 4), 6502
+; ggdec-fast.asm - greygoo's decoder (format 4), 6502
 ;
 ; unpacks a greygoo stream (tools/greygoo.py) forward into memory:
 ; an adaptive binary range decoder under an LZ77 token model. every
@@ -14,7 +14,7 @@
 ; are for the decoder without it. ggsfx.py and ggasm.py pick one set. the arithmetic
 ; follows tools/ggcoder.py to the bit: a 24-bit range and code,
 ; normalised a bit at a time before each decision; the split is range
-; bits 23-16 times the probability, by shifting and adding. the range's
+; bits 23-16 times the probability, by quarter squares. the range's
 ; low byte is always 0 and the code's is only a delay line of input
 ; bits, so both keep 16 bits here. lengths and offsets are built as
 ; their complements (the stream codes their bits inverted), so a copy
@@ -49,7 +49,7 @@ src     = ggzp+10       ; (2) ggout less the last offset
 ggv     = ggzp+ggilen
 r0l     = ggv+0         ; (2) a new offset's complement
 r0h     = ggv+1
-prob    = ggv+2         ; the probability in use (shifted out by the multiply)
+prob    = ggv+2         ; the probability in use, also for the update
 plo     = ggv+3         ; the split: rh * prob
 phi     = ggv+4
 mbyte   = ggv+5         ; the match byte's bits still to compare
@@ -98,11 +98,13 @@ ggdec   ldx #ggilen-1           ; the state from ggini
         dex
         bne @p
         jsr ggsq                ; the quarter squares (x = 0, y = 0)
-@loop   lda ggout               ; the end?
+@loop   lda ggout+1             ; compare for equality: $0000 also ends at $ffff
+        cmp #>ggend
+        bne @go
+        lda ggout
         cmp #<ggend
-        lda ggout+1
-        sbc #>ggend
-        bcs ggdone
+        beq ggdone
+@go
         lda #>small             ; isM by the last two kinds
         sta pp+1
         lda hist
@@ -359,13 +361,13 @@ dmul    stx sx                  ; rh * p by quarter squares: q(rh + p)
         sta rh
         lda #0                  ; p += (256 - p) >> 4
         sec
-        sbc (pp),y
+        sbc prob
         lsr a
         lsr a
         lsr a
         lsr a
         clc
-        adc (pp),y              ; (at most 241: c = 0, the bit)
+        adc prob              ; (at most 241: c = 0, the bit)
         sta (pp),y
         rts
 @one    sta ch                  ; a 1: code and range less the split
@@ -379,14 +381,14 @@ dmul    stx sx                  ; rh * p by quarter squares: q(rh + p)
         lda rh
         sbc phi
         sta rh
-        lda (pp),y              ; p -= p >> 4
+        lda prob              ; p -= p >> 4
         lsr a
         lsr a
         lsr a
         lsr a
         eor #$ff
         sec
-        adc (pp),y              ; (p - (p >> 4) + 256: c = 1, the bit)
+        adc prob              ; (p - (p >> 4) + 256: c = 1, the bit)
         sta (pp),y
         rts
 

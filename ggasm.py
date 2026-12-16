@@ -23,8 +23,8 @@ it calls ggpage if you give --hook (keep y and c), for an effect or a
 loader's bookkeeping. It needs the zero page from --zp (23 bytes; 25 with
 --speed 1, 21 with --speed 2 or 3; 1 more with --delta), the work area
 from --work (from an even page: 6 pages; 10 with --speed 1, 16 with
---speed 2 or 3; 1 more with --delta) and itself at --org (about 545
-bytes; about 100 more with --speed 1, 170 with --speed 2, 140 with
+--speed 2 or 3; 1 more with --delta) and itself at --org (about 564
+bytes for memory input, 652 with --speed 1, 685 with --speed 2, 650 with
 --speed 3; 40 more with --delta).
 Interrupts may stay on; the decoder touches no I/O. --delta is for
 streams packed with greygoo.py --delta. --speed must be the level the
@@ -105,10 +105,11 @@ variant = ggsfx.variant
 def source(inp='mem', speed=0, zp=0x55, work=0xc000, org=0xc800, hook=False, delta=False):
     """the decoder for your program, in greygoo's (prg Studio) syntax"""
     speed = int(speed)          # (True, from older callers: 1)
-    dec = variant(open(find(ggsfx.DECODERS[speed])).read(), delta, speed >= 3)
+    # Like the two-stage picture decoder, a library routine can run again.
+    # Restore speed 1's self-modified quarter-square table stores.
+    dec = variant(open(find(ggsfx.DECODERS[speed])).read(), delta, speed >= 3, pic=True)
     # the end from the header, not an assembly-time constant
-    for a, b in (('cmp #<ggend', 'cmp gghdr+2'), ('sbc #>ggend' if speed < 2 else 'cmp #>ggend',
-                                                  'sbc gghdr+3' if speed < 2 else 'cmp gghdr+3')):
+    for a, b in (('cmp #<ggend', 'cmp gghdr+2'), ('cmp #>ggend', 'cmp gghdr+3')):
         assert dec.count(a) == 1
         dec = dec.replace(a, b)
     if inp == 'get':
@@ -187,6 +188,10 @@ def main():
     if a.work & 0x1ff:
         sys.exit('ggasm: the work area must start on an even page')
     wend = a.work + ggsfx.work_size(a.speed, a.delta)
+    if a.work < 0 or wend > 0x10000:
+        ap.error('the work area must fit in memory')
+    if a.zp < 0 or a.zp + 12 + ggsfx.zp_vars(a.speed, a.delta) > 256:
+        ap.error('the decoder variables must fit in zero page')
     if a.work < a.org + 0x300 and a.org < wend:
         sys.exit('ggasm: the work area ($%04x-$%04x) and the decoder (at $%04x) overlap' % (a.work, wend - 1, a.org))
     src = source(a.input, a.speed, a.zp, a.work, a.org, a.hook, a.delta)

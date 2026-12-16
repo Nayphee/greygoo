@@ -41,12 +41,12 @@ whether it did. Without the option, any decoder unpacks the stream.
 | `--delta` | with delta matches, for streams packed with `greygoo.py --delta`: 40 bytes more, a zero-page byte and a page of work area more |
 | `--zp ADDR` | its zero page: 23 bytes (25 with `--speed 1`, 21 with `--speed 2` or `3`; 1 more with `--delta`), default `$55` |
 | `--work ADDR` | its work area, from an even page: 6 pages (10 with `--speed 1`, 16 with `--speed 2` or `3`; 1 more with `--delta`). Default `$c000`, or `$a000` with `--speed 2` or `3` (RAM under the BASIC ROM: bank it out, or give another address) |
-| `--org ADDR` | where it goes, default `$c800` (`$cc00` with `--speed 1`): about 545 bytes; about 100 more with `--speed 1`, 170 with `--speed 2`, 140 with `--speed 3`; 40 more with `--delta` |
+| `--org ADDR` | where it goes, default `$c800` (`$cc00` with `--speed 1`): memory input uses 564, 652, 685 or 650 bytes at speeds 0 through 3 respectively, plus 39 or 40 with `--delta` |
 | `--hook` | call your `ggpage` each time the output enters a new page: for an effect, or a loader's bookkeeping. Keep Y and the carry; A and X are free |
 | `--syntax` | `greygoo` (the default: CBM prg Studio's syntax too), `acme` or `ca65` |
 
 `ggunpack` returns when the destination is full. It uses A, X, Y, its zero
-page and work area, and two levels of stack. It changes the operand of
+page, work area and the hardware stack. It changes the operand of
 its own input instruction, so it can't run from ROM. It touches no I/O and
 uses no decimal mode, so interrupts can stay on (save the zero page in
 your handler if it shares any).
@@ -57,6 +57,11 @@ translations that have not been assembled here: ACME needs version 0.97
 or later (for `@` local labels); ca65 needs a linker configuration that
 puts the code at the `.org`.
 
+Regenerate the library for 1.3 if you use the same speed 1 routine
+more than once or want to write through `$ffff`. An exclusive end
+address of zero means the final byte is at `$ffff`. Keep the decimal
+flag clear, including when returning from hooks and input callbacks.
+
 ## In place
 
 When the output and the stream overlap, the stream (from its third byte)
@@ -64,6 +69,13 @@ must start a margin past the output's start. `greygoo.py --mem` works the
 load address out; for your own placement, `greygoo.trace(stream, n)`
 decodes as the 6502 does and returns the largest lead of output bytes
 written over stream bytes read: the margin is that plus 3.
+
+If the packed file would extend beyond RAM or overwrite unread bytes,
+`--mem` refuses the layout. Choose a separate safe `--mem-at` address
+or supply bytes with `--level`. You must also keep the stack, zero page
+variables, decoder, work area and any callbacks clear of the streams
+and output. Use valid, complete streams with the matching decoder.
+There is no checksum or error recovery in the 6502 code.
 
 ## From Python
 

@@ -178,7 +178,14 @@ second run of adaptive bits for large values.
 - of the 4 bits of an offset's slot or a near byte's offset, the first two
   go through the tree and the last two are direct bits.
 
-Pages 2 and 4 and the mantissa rows of page 5 go unused.
+At speed 3, page 2 holds the split page numbers indexed by normalised
+range. Page 4 and the mantissa rows of page 5 go unused.
+
+At speed 2, page 3 holds the lookup at indices 128 through 255.
+The isRep index is 64 + (hist AND 30) after shifting in one bit.
+The isNear index is 64 + (hist AND 63) after shifting in two bits.
+The former is even and the latter odd, so contexts remain distinct.
+These changes affect the implementation only. The stream format is unchanged.
 
 The decoder builds three tables at its start, ten pages after the
 probabilities: p after a 0 bit, p after a 1 bit, and the splits less 1 for

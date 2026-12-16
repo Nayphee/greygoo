@@ -100,7 +100,7 @@ class Codec:
         m = self.m
         c_ = 0xfffe
         if SPEED >= 2:
-            # the table coder's: the first 3 bits adaptive (none of an offset's at speed 3),
+            # the table coder's: the first 3 bits adaptive (none at speed 3),
             # the rest bypass bits, the last 8 of 8 or more as one raw byte
             nad = mant_adaptive(tag, e)
             for k in range(nad):
@@ -257,7 +257,8 @@ def encode(data, tokens, events=None):
         m.bit = recording
     for t in tokens:
         cod.token(t)
-    assert bytes(cod.out) == data, 'the tokens do not rebuild the data'
+    if cod.out != data:
+        raise ValueError('the tokens do not rebuild the data')
     return enc.finish()
 
 
@@ -538,7 +539,40 @@ def lengths_to_try(lo, hi):
 
 
 # ------------------------------------------------------------------ the parse
-def parse(data, prices, K=4, matches=None, shift=30, dmatches=None, volatile=None):
+def alternatives(data, matches, max_offset, volatile):
+    """Two more offsets per position for the refinement passes. A nearby
+    offset in the next slot can have cheaper bits or predict a later repeat.
+    Bound the search even on long runs, where every pair is the same."""
+    heads, prev = {}, [-1] * len(data)
+    result = [[] for _ in data]
+    for i, candidates in enumerate(matches):
+        if i + 1 == len(data):
+            break
+        key = data[i] << 8 | data[i + 1]
+        j = prev[i] = heads.get(key, -1)
+        heads[key] = i
+        if not candidates:
+            continue
+        known = {o for _, o in candidates}
+        for _ in range(16):
+            if j < 0 or (max_offset is not None and i - j > max_offset):
+                break
+            off = i - j
+            j = prev[j]
+            if off in known:
+                continue
+            limit = min(8, MAXLEN, len(data) - i)
+            if volatile:
+                limit = min(limit, reach(volatile, i, off))
+            length = rep_length(data, i, off, limit)
+            if length >= 2:
+                result[i].append((length, off))
+                if len(result[i]) == 2:
+                    break
+    return result
+
+
+def parse(data, prices, K=4, matches=None, shift=30, dmatches=None, volatile=None, extra=None, near_limit=NEAR):
     """the cheapest token sequence under prices (one Prices, or a list of
     them by position >> shift): a forward shortest path whose states
     carry the reps and the last two kinds (the K cheapest distinct states
@@ -549,7 +583,6 @@ def parse(data, prices, K=4, matches=None, shift=30, dmatches=None, volatile=Non
         matches = find_matches(data)
     plist = prices if isinstance(prices, list) else [prices] * ((n >> shift) + 1)
     P = plist[0]
-    INF = float('inf')
     # a state: (cost, hist, reps, back) with back = (prev pos, prev state, token)
     states = [dict() for _ in range(n + 1)]     # key (hist, reps) -> [cost, back]
 
@@ -572,7 +605,7 @@ def parse(data, prices, K=4, matches=None, shift=30, dmatches=None, volatile=Non
         states[i] = dict(items)
         maxl = min(MAXLEN, n - i)
         prev = data[i - 1]
-        best_new = None
+        starts = {}
         for (hist, reps), (cost, back) in items:
             here = ((hist, reps), i)
             # literal
@@ -605,7 +638,7 @@ def parse(data, prices, K=4, matches=None, shift=30, dmatches=None, volatile=Non
                           (here, ('R', L, j)))
             # near bytes: every offset that is not the last one (each
             # leaves a different last offset)
-            for o in range(1, min(NEAR, i) + 1):
+            for o in range(1, min(near_limit, i) + 1):
                 if data[i - o] == data[i] and o != reps[0] and (not volatile or reach(volatile, i, o) >= 1):
                     relax(i + 1, base + P.bit(('isNear', hist), 1) + P.near(o), (hist[1], 3),
                           (o,) + reps[:NREP - 1], (here, ('N', o)))
@@ -625,21 +658,24 @@ def parse(data, prices, K=4, matches=None, shift=30, dmatches=None, volatile=Non
                         relax(i + L, sd + P.length('len', L - 1) + P.offset(offclass(L, (L - 1).bit_length() - 1), off)
                               + P.dtree(d), (hist[1], 3), (off,) + reps[:NREP - 1], (here, ('D', L, off, d)))
                     lo_ = max(lo_, top + 1)
-            # the cheapest start for a new match
+            # A new match replaces the last offset. Only hist[1] survives
+            # into the next state. Keep each distinct start in refinement.
             s = cost + P.bit(('isM', hist), 1) + P.bit(('isRep', hist), 0)
-            if best_new is None or s < best_new[0]:
-                best_new = (s, hist, reps, here)
-        # new matches from the cheapest start
-        if best_new is not None and matches[i]:
-            s, hist, reps, here = best_new
-            lo = 2
-            for (lc, off) in matches[i]:
-                nreps = (off,) + reps[:NREP - 1]
-                for L in lengths_to_try(lo, lc):
-                    cls = offclass(L, (L - 1).bit_length() - 1)
+            key = hist[1] if extra is not None else 0
+            if key not in starts or s < starts[key][0]:
+                starts[key] = (s, hist, reps, here)
+        lo = 2
+        candidates = matches[i] if extra is None else matches[i] + extra[i]
+        for index, (lc, off) in enumerate(candidates):
+            # Try shorter lengths too at alternate offsets.
+            first = lo if index < len(matches[i]) else 2
+            for L in lengths_to_try(first, lc):
+                cls = offclass(L, (L - 1).bit_length() - 1)
+                for s, hist, reps, here in starts.values():
+                    nreps = (off,) + reps[:NREP - 1]
                     relax(i + L, s + P.length('len', L - 1) + P.offset(cls, off), (hist[1], 1), nreps,
                           (here, ('M', L, off)))
-                lo = lc + 1
+            lo = lc + 1
     # the cheapest final state
     final = states[n]
     key = min(final, key=lambda k: final[k][0])
@@ -698,11 +734,33 @@ def local_prices(n, events, shift, window, a):
 SHIFT, WINDOW, PRIOR = 11, 1, 16.0
 
 
-def crunch(data, passes=int(os.environ.get('GG_PASSES', '6')), K=int(os.environ.get('GG_K', '8')), verbose=False,
+def adaptive_prices(n, events, shift):
+    """Replay the previous parse's exact probability updates. Blend the
+    mean pre-decision probability in each block with the local estimate
+    so that alternative decisions still have reasonable prices."""
+    prices = local_prices(n, events, shift, 1, 4.0)
+    state = {}
+    totals = [{} for _ in prices]
+    for pos, ctx, bit in events:
+        p = state.get(ctx, 128)
+        state[ctx] = (G.UP1 if bit else G.UP0)[p]
+        block = totals[pos >> shift]
+        total, count = block.get(ctx, (0, 0))
+        block[ctx] = total + p, count + 1
+    for price, block in zip(prices, totals):
+        for ctx, (total, count) in block.items():
+            p = (total / (256 * count) + 2 ** -price.bit(ctx, 0)) / 2
+            price.cache[ctx, 0] = -math.log2(p)
+            price.cache[ctx, 1] = -math.log2(1 - p)
+    return prices
+
+
+def crunch(data, passes=int(os.environ.get('GG_PASSES', '8')), K=int(os.environ.get('GG_K', '8')), verbose=False,
            max_offset=None, max_length=None, delta=False, speed=0, volatile=None):
     """parse and encode, pricing each parse by the statistics of the last
     encode: the first by neutral guesses, the second by the whole file's
-    counts, the rest by local counts (blocks of 2^SHIFT bytes); the
+    counts, then local counts. Passes 7+ refine the search in 1 KB
+    blocks, using replayed probabilities from pass 8 onwards. The
     smallest stream wins; max_offset, max_length: limits on new matches
     (and on repeats' lengths); delta: allow delta matches (the decoder
     must have them: has_delta says whether the stream came to use any);
@@ -711,6 +769,12 @@ def crunch(data, passes=int(os.environ.get('GG_PASSES', '6')), K=int(os.environ.
     bits); volatile = (b, v0, v1): for data unpacked where something else
     changes the output's bytes at v0..v1-1 once b bytes are out: the
     stream never reads those bytes after that (see reach())"""
+    if max_offset is not None and max_offset < 1:
+        raise ValueError('max_offset must be positive')
+    if max_length is not None and max_length < 2:
+        raise ValueError('max_length must be at least 2')
+    if not data or passes < 1 or K < 1:
+        raise ValueError('need nonempty input and positive passes and K')
     global MAXLEN
     keep = MAXLEN
     if max_length is not None:
@@ -739,15 +803,24 @@ def _crunch(data, passes, K, verbose, max_offset, delta=False, volatile=None):
             dm = within(dm, volatile, 1)
         dmatches = dm + [[]] * (len(data) + 1 - len(dm))
     prices, shift = Prices(), 30
-    best = None
+    near_limit = NEAR if max_offset is None else min(NEAR, max_offset)
+    best = best_events = extra = None
     for p in range(passes):
-        toks, est = parse(data, prices, K, matches, shift, dmatches, volatile)
+        if p == 6:
+            shift = 10
+            prices = local_prices(len(data), best_events, shift, 1, 4.0)
+            extra = alternatives(data, matches, max_offset, volatile)
+        elif p >= 7:
+            prices = adaptive_prices(len(data), events, shift)
+        toks, est = parse(data, prices, K, matches, shift, dmatches, volatile, extra, near_limit)
         events = []
         stream = encode(data, toks, events)
         if verbose:
             print('  pass %d: %d tokens, estimate %.0f bytes, coded %d bytes' % (p + 1, len(toks), est / 8, len(stream)))
         if best is None or len(stream) < len(best):
-            best = stream
+            best, best_events = stream, events
+        if p + 1 >= passes or p >= 5:
+            continue
         if p == 0:
             prices = Prices(counts(events))
         else:
@@ -766,7 +839,7 @@ def main():
     ap.add_argument('inp', help='the input: raw bytes, or a .prg with --mem/--level (its load address the '
                                 'destination unless --dest)')
     ap.add_argument('out')
-    ap.add_argument('--passes', type=int, default=None, help='parse passes (default 6; fewer is quicker)')
+    ap.add_argument('--passes', type=int, default=None, help='parse passes (default 8; fewer is quicker)')
     ap.add_argument('--mem', action='store_true', help='a .prg: the destination, the end, the stream, loading '
                                                        'where it unpacks in place (or at --mem-at)')
     ap.add_argument('--mem-at', type=num, default=None, help="the .prg's load address instead of in place")
@@ -782,6 +855,12 @@ def main():
     ap.add_argument('--max-length', type=num, default=None, help='the longest match')
     ap.add_argument('-q', action='store_true', help='quiet')
     a = ap.parse_args()
+    if a.passes is not None and a.passes < 1:
+        ap.error('--passes must be positive')
+    if a.max_offset is not None and a.max_offset < 1:
+        ap.error('--max-offset must be positive')
+    if a.max_length is not None and a.max_length < 2:
+        ap.error('--max-length must be at least 2')
     if a.d:
         raw = open(a.inp, 'rb').read()
         n = raw[0] | raw[1] << 8
@@ -801,16 +880,21 @@ def main():
         print('delta matches: %s' % ('used: unpack with a decoder that has them (ggasm.py --delta)'
                                      if has_delta(stream, len(data), a.speed) else 'none used: any decoder unpacks it'))
     back, excess, total = trace(stream, len(data), a.speed)
-    assert back == data, 'round trip failed'
+    if back != data:
+        sys.exit('greygoo: round trip failed')
     padded = stream + bytes(max(0, total - len(stream)))
     if a.mem or a.level:
         end = dest + len(data)
-        if end > 0x10000:
+        if dest < 0 or end > 0x10000:
             sys.exit('greygoo: the destination runs past $ffff')
         body = bytes((dest & 255, dest >> 8, end & 255, (end >> 8) & 255)) + padded
         place = dest + excess + 3 - 6           # (the stream from its third byte at dest + excess + 3)
         load = a.mem_at if a.mem_at is not None else place
         if a.mem:
+            if load < 0 or load + len(body) > 0x10000:
+                sys.exit('greygoo: the packed file does not fit at this address, use --mem-at or --level')
+            if load < place and load + len(body) > dest:
+                sys.exit('greygoo: the output could overwrite unread input, use another --mem-at or --level')
             open(a.out, 'wb').write(bytes((load & 255, load >> 8)) + body)
         else:
             open(a.out, 'wb').write(body)

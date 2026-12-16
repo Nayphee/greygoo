@@ -1,6 +1,6 @@
 # The machines
 
-`ggsfx.py -t TARGET` (default `c64`). Every target was run in VICE: the
+`ggsfx.py -t TARGET` (default `c64`). Earlier versions ran on every target in VICE. In those tests, the
 packed program unpacked byte for byte, started, returned to BASIC, and
 BASIC worked afterwards; `--start basic` RUNs a BASIC program on all of
 them.
@@ -24,7 +24,7 @@ Exomizer's numbers work too: `-t 64`, `128`, `4`, `16`, `20`, `23`, `52`,
 ## How much room it needs
 
 Besides the program and its stream, the decoder needs about 2 KB: about
-520 bytes of code and 6 pages of work area, from an even page (a page
+550 bytes of code and 6 pages of work area, from an even page (a page
 more when the file uses delta matches; 4 more with `--speed 1`, 10 more
 with `--speed 2` or `3`). `ggsfx.py` finds the room itself: above or below the
 program, under the ROMs, the work area even under the I/O, the screen

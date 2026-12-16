@@ -69,9 +69,9 @@ class Encoder:
         which the decoder reads back as the zeros past the end"""
         nbits = self.nshift + 24
         lo, hi = self.low, self.low + self.range - 1
-        k = nbits
-        while k > 0 and ((hi >> k) << k) < lo:
-            k -= 1
+        # The highest bit differing between lo - 1 and hi is the
+        # largest alignment whose boundary falls inside [lo, hi].
+        k = ((lo - 1) ^ hi).bit_length() - 1 if lo else nbits
         v = (hi >> k) << k
         total = nbits - k
         v >>= k
@@ -196,9 +196,9 @@ class TabEncoder:
         replaying the decoder's requests"""
         nbits = self.nshift + 8
         lo, hi = self.low, self.low + self.range - 1
-        k = nbits
-        while k > 0 and ((hi >> k) << k) < lo:
-            k -= 1
+        # The highest bit differing between lo - 1 and hi is the
+        # largest alignment whose boundary falls inside [lo, hi].
+        k = ((lo - 1) ^ hi).bit_length() - 1 if lo else nbits
         bits = bin(hi >> k)[2:].zfill(nbits - k) if nbits > k else ''
         bits = bits.ljust(nbits, '0')
         out = bytearray([int(bits[:8], 2), 0])

@@ -812,11 +812,13 @@ def build(pieces, t='c64', start='sys', verbose=True, turbo=True, flash=True, ho
         kw = {} if passes is None else {'passes': passes}
         st_ = GG.crunch(img, max_offset=max_offset, max_length=max_length, delta=D[0], speed=speed,
                         volatile=volatile, **kw)
-        assert GG.decode(st_, len(img), speed) == img, 'the stream does not decode'
+        if GG.decode(st_, len(img), speed) != img:
+            sys.exit('ggsfx: the stream does not decode')
         if volatile:
             b, v0, v1 = volatile
             got = GG.decode(st_, len(img), speed, volatile)
-            assert got[:v0] + got[v1:] == img[:v0] + img[v1:], 'the stream reads bytes that change as it unpacks'
+            if got[:v0] + got[v1:] != img[:v0] + img[v1:]:
+                sys.exit('ggsfx: the stream reads bytes that change as it unpacks')
         return st_
 
     turbo_on = turbo and t.turbo is not None
@@ -1537,7 +1539,7 @@ def main():
     ap.add_argument('--no-flash', action='store_true', help='no border effect while unpacking')
     ap.add_argument('--hold', action='store_true',
                     help='end in a loop instead of starting the program (to read the memory back)')
-    ap.add_argument('--passes', type=int, default=None, help='parse passes (default 6; fewer is quicker, a little bigger)')
+    ap.add_argument('--passes', type=int, default=None, help='parse passes (default 8; fewer is quicker, a little bigger)')
     ap.add_argument('--mem', type=number, default=None,
                     help='the memory configuration for the program: $01 on the C64 (default $37), $ff00 on the '
                          'C128 (default 0), 0 or 1 (the ROMs in or out) on the Plus/4 and C16')
@@ -1574,6 +1576,12 @@ def main():
     ap.add_argument('--desfx', action='store_true', help='unpack a self-extracting file instead')
     ap.add_argument('--no-check', action='store_true')
     a = ap.parse_args()
+    if a.passes is not None and a.passes < 1:
+        ap.error('--passes must be positive')
+    if a.max_offset is not None and a.max_offset < 1:
+        ap.error('--max-offset must be positive')
+    if a.max_length is not None and a.max_length < 2:
+        ap.error('--max-length must be at least 2')
     files = a.files
     out_name = a.out
     if out_name is None:

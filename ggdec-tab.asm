@@ -58,7 +58,7 @@ ggzlen  = ggilen+10     ; zero page bytes used {delta}
 ; the work area (the first page even: mlit's page's bit 0 is the match bit)
 mlit    = ggwork        ; 2 pages: matched literals by the match bit
 lit     = ggwork+$200   ; plain literals (speed 2)
-small   = ggwork+$300   ; isM (0-15), the unaries (32-63), isNear (131-191), isRep (225-255)
+small   = ggwork+$300   ; isM 0-15, unaries 32-63, flags below, speed 2 page lookup 128-255
 lmant   = ggwork+$400   ; length mantissas: new matches at 0, repeats at 128
 offp    = ggwork+$500   ; offset slot trees (nodes 8-95), mantissas at 128
 nprob   = 6             ; pages of probabilities {nodelta}
@@ -103,10 +103,10 @@ ggdec   ldx #ggilen-1           ; the state from ggini
         stx src+1
 @loop   lda ggout+1             ; the end? (the low byte matters only in
         cmp #>ggend             ; the last page)
-        bcc @go
+        bne @go
         lda outl
         cmp #<ggend
-        bcs ggdone
+        beq ggdone
 @go     lda #>small             ; isM by the last two kinds
         sta pp+1
         lda hist
@@ -116,6 +116,7 @@ ggdec   ldx #ggilen-1           ; the state from ggini
         bcs @match
         asl hist                ; a literal: kind 00
         asl hist
+        ldy #1                  ; root for a plain literal {full}
         lda hist
         and #12                 ; after a literal: plain
         beq @plain
@@ -135,18 +136,13 @@ ggdec   ldx #ggilen-1           ; the state from ggini
         eor pp+1                ; bit 0: the bit against the match bit
         lsr a
         bcc @m                  ; still agreeing
-        lda #>lit               ; {full}
+@plain  lda #>lit               ; {full}
         sta pp+1                ; {full}
 @pl     jsr decbit              ; {full}
         tya                     ; {full}
         rol a                   ; {full}
         tay                     ; {full}
         bcc @pl                 ; {full}
-        bcs @put                ; (always) {full}
-@plain  ldy #1                  ; {full}
-        lda #>lit               ; {full}
-        sta pp+1                ; {full}
-        bne @pl                 ; (always) {full}
 @pl     asl bitbuf              ; (the rest: bypass bits) {lean}
         bne @pb                 ; {lean}
         jsr refill              ; {lean}
@@ -165,19 +161,22 @@ ggdec   ldx #ggilen-1           ; the state from ggini
 @match  rol hist                ; (c = 1)
         ldx #0                  ; no delta until a delta match says so {delta}
         stx dlt                 ; {delta}
-        lda hist                ; isRep: at $e0 + (hist & 31), odd
-        ora #$e0
+        lda hist
+        and #30                 ; isRep: bits 1-4 of hist at even indices 64-94 {full}
+        ora #64                 ; {full}
+        ora #$e0                ; isRep: odd indices 225-255 {lean}
         tay
         jsr decbit
         bcc @new
         rol hist                ; kind 11 (c = 1)
-        lda hist                ; isNear: at 128 + (hist & 63), 3 mod 4
+        lda hist                ; isNear: low two bits are 11
         and #63
-        ora #128
+        ora #64                 ; odd indices 67-127 {full}
+        ora #128                ; odd indices 131-191 {lean}
         tay
         jsr decbit
         bcs @near
-        lda #$87                ; a repeat: its length (n bytes): mantissa rows at 128
+        lda #$87                ; a repeat: its length (n bytes): mantissa rows at 128 {full}
         ldy #k_urlen
         jsr getlen
         ldy outl
@@ -189,7 +188,7 @@ ggdec   ldx #ggilen-1           ; the state from ggini
         bne @tr                 ; (always)
 @new    asl hist                ; a new match: kind 10
 @newd
-        lda #7                  ; its length (n + 1 bytes): mantissa rows at 0
+        lda #7                  ; its length (n + 1 bytes): mantissa rows at 0 {full}
         ldy #k_ulen
         jsr getlen
         lda ev                  ; its offset: the slot tree by min(e, 2)
@@ -243,9 +242,9 @@ ggdec   ldx #ggilen-1           ; the state from ggini
         sta src+1
         ldy outl
         ldx lenl
-        lda dlt                 ; {delta}
-        bne @dcp                ; {delta}
 @cp     lda (src),y             ; copy, counting the complement up in x and lenh
+        clc                     ; share the copy loop: dlt is zero for ordinary copies {delta}
+        adc dlt                 ; {delta}
         sta (ggout),y
         iny
         beq @pg
@@ -259,21 +258,6 @@ ggdec   ldx #ggilen-1           ; the state from ggini
         jsr page
         ldx lenl
         jmp @cnt
-@dcp    lda (src),y             ; a delta match's copy: plus its delta {delta}
-        clc                     ; {delta}
-        adc dlt                 ; {delta}
-        sta (ggout),y           ; {delta}
-        iny                     ; {delta}
-        bne @dc                 ; {delta}
-        stx lenl                ; {delta}
-        jsr page                ; {delta}
-        ldx lenl                ; {delta}
-@dc     inx                     ; {delta}
-        bne @dcp                ; {delta}
-        inc lenh                ; {delta}
-        bne @dcp                ; {delta}
-        sty outl                ; {delta}
-        jmp @loop               ; {delta}
 @nr
         tax                     ; slot 0: a delta match {delta}
         beq @dm                 ; {delta}
@@ -306,7 +290,8 @@ page    inc ggout+1
 ; rtail   cnt (1 or more) bits into the pair at x: bypass bits, but the
 ;         last 8 of 8 or more are the stream's next byte
 ; ------------------------------------------------------------
-getlen  sta tbase
+getlen
+        sta tbase               ; {full}
         lda #0
         sta ev
 @u      jsr decbit              ; (pp: the small page)
@@ -375,9 +360,7 @@ rbits   asl bitbuf
 ;         adapts through up0 / up1. keeps y
 ;   uses: a, x
 ; ------------------------------------------------------------
-decbit  lda (pp),y
-        tax
-        lda rh                  ; normalise: range and code left until
+decbit  ldx rh                  ; normalise before fetching p
         bmi @m                  ; the range's top bit is set, the code
 @n      asl bitbuf              ; taking the input's next bits
         bne @s
@@ -385,14 +368,12 @@ decbit  lda (pp),y
 @s      rol ch
         asl rh
         bpl @n
-        lda rh
-@m      lsr a                   ; the range's cell picks the splits' page
-        lsr a
-        lsr a
-        lsr a
-        clc
-        adc #>spage
+        ldx rh
+@m      lda small,x             ; high byte of split address by normalised range {full}
+@m      lda lit,x               ; plain literals are raw at speed 3 {lean}
         sta dsplit+2
+        lda (pp),y
+        tax
 dsplit  lda $ff00,x             ; the split less 1
         cmp ch
         bcc @one
@@ -440,6 +421,13 @@ ggtab
         lsr a
         lsr a
         sta spl
+        cpx #128                ; leave the lower half for contexts {full}
+        bcc @skip               ; {full}
+        clc
+        adc #>spage             ; page for this range = spage + (x >> 4)
+        sta small,x             ; {full}
+        sta lit,x               ; {lean}
+@skip
         txa
         sec
         sbc spl
